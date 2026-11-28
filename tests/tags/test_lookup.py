@@ -14,6 +14,7 @@ from crater.db.repo import SourceCacheRepo, TrackRepo
 from crater.tags.api import generate_diff
 from crater.tags.art import ArtBlob, StagedArt, embed_art
 from crater.tags.diff import _register_track
+from crater.tags.errors import MBLookupError
 from crater.tags.lookup import (
     AcoustIdMatch,
     LookupConfig,
@@ -1208,6 +1209,162 @@ class TestRealClientReleaseList:
         assert dead.urls == [_RECORDING_URL] * 4
         assert failed == []
         assert retried.after["album"] == "Sky Falls Down"
+
+
+_SKY_SEARCH_URL = (
+    "https://musicbrainz.org/ws/2/recording?query=artist%3A%28oceanlab%29+"
+    "recording%3A%28sky+falls+down+%5C%28armin+van+buuren+remix%5C%29%29"
+    "&limit=100&fmt=json"
+)
+_TEST_TRACK_SEARCH_URL = (
+    "https://musicbrainz.org/ws/2/recording?query=artist%3A%28test+artist%29+"
+    "recording%3A%28test+track%29&limit=100&fmt=json"
+)
+
+
+class TestRealClientSearch:
+    def test_one_paced_request_carries_the_escaped_query(self) -> None:
+        fetch = FakeFetch({_SKY_SEARCH_URL: {"recordings": []}})
+
+        found = RealMbClient(fetch=fetch).search_recording(
+            "OceanLab", "Sky Falls Down (Armin van Buuren Remix)"
+        )
+
+        assert found == []
+        assert fetch.calls == [(_SKY_SEARCH_URL, "musicbrainz", 1.0)]
+
+    def test_hits_are_read_from_the_json_shape(self) -> None:
+        payload = {
+            "recordings": [
+                {
+                    "id": "rec-full",
+                    "score": 100,
+                    "length": 621000,
+                    "title": "Sky Falls Down (Armin van Buuren remix)",
+                    "artist-credit": [
+                        {"name": "Above & Beyond", "joinphrase": " presents "},
+                        {"name": "OceanLab"},
+                    ],
+                },
+                {
+                    "id": "rec-nolength",
+                    "score": 87,
+                    "title": "Sky Falls Down",
+                    "artist-credit": [{"name": "OceanLab"}],
+                },
+                {"score": 90, "title": "No ID", "artist-credit": []},
+                {"id": "rec-noscore", "title": "No Score", "artist-credit": []},
+            ]
+        }
+        fetch = FakeFetch({_SKY_SEARCH_URL: payload})
+
+        found = RealMbClient(fetch=fetch).search_recording(
+            "OceanLab", "Sky Falls Down (Armin van Buuren Remix)"
+        )
+
+        assert found == [
+            RecordingMatch(
+                score=1.0,
+                recording_id="rec-full",
+                artist="Above & Beyond presents OceanLab",
+                title="Sky Falls Down (Armin van Buuren remix)",
+                duration_s=621.0,
+            ),
+            RecordingMatch(
+                score=0.87,
+                recording_id="rec-nolength",
+                artist="OceanLab",
+                title="Sky Falls Down",
+                duration_s=None,
+            ),
+        ]
+
+    def test_a_search_answering_on_the_fourth_try_returns_its_hits(self) -> None:
+        payload = {"recordings": [{"id": "rec-late", "score": 95, "title": "T"}]}
+        fetch = FakeFetch({_SKY_SEARCH_URL: payload}, failures={_SKY_SEARCH_URL: 3})
+
+        found = RealMbClient(fetch=fetch).search_recording(
+            "OceanLab", "Sky Falls Down (Armin van Buuren Remix)"
+        )
+
+        assert [m.recording_id for m in found] == ["rec-late"]
+        assert fetch.urls == [_SKY_SEARCH_URL] * 4
+
+    def test_a_search_failing_four_times_raises(self) -> None:
+        payload = {"recordings": [{"id": "rec-late", "score": 95, "title": "T"}]}
+        fetch = FakeFetch({_SKY_SEARCH_URL: payload}, failures={_SKY_SEARCH_URL: 4})
+
+        with pytest.raises(MBLookupError):
+            RealMbClient(fetch=fetch).search_recording(
+                "OceanLab", "Sky Falls Down (Armin van Buuren Remix)"
+            )
+        assert fetch.urls == [_SKY_SEARCH_URL] * 4
+
+    def test_an_answer_without_a_recording_list_raises_without_a_retry(self) -> None:
+        error = {"error": "Your requests are exceeding the allowable rate limit."}
+        fetch = FakeFetch({_SKY_SEARCH_URL: error})
+
+        with pytest.raises(MBLookupError):
+            RealMbClient(fetch=fetch).search_recording(
+                "OceanLab", "Sky Falls Down (Armin van Buuren Remix)"
+            )
+        assert fetch.urls == [_SKY_SEARCH_URL]
+
+    def test_a_diff_from_an_empty_cache_searches_then_picks_the_earliest_release(
+        self, db: sqlite3.Connection, flac_with_tags: Path
+    ) -> None:
+        payloads = _two_page_payloads()
+        payloads[_TEST_TRACK_SEARCH_URL] = {
+            "recordings": [
+                {
+                    "id": "rec-abc",
+                    "score": 100,
+                    "length": 1000,
+                    "title": "Test Track",
+                    "artist-credit": [{"name": "Test Artist"}],
+                }
+            ]
+        }
+        # The pool search, asked on the matched entry's own artist and title.
+        payloads[_SKY_SEARCH_URL] = {"recordings": []}
+        fetch = FakeFetch(payloads)
+
+        [diff] = generate_diff(db, [flac_with_tags], client=RealMbClient(fetch=fetch))
+
+        assert diff.after["album"] == "Sky Falls Down"
+        assert diff.after["release_year"] == "2002"
+        assert diff.after["label"] == "Anjunabeats"
+        assert fetch.urls[0] == _TEST_TRACK_SEARCH_URL
+        assert set(fetch.urls) <= set(payloads)
+
+    def test_a_search_cached_before_the_json_path_is_reused(
+        self, db: sqlite3.Connection, flac_with_tags: Path
+    ) -> None:
+        cache = SourceCacheRepo(db)
+        cache.put(
+            "mb-search-100",
+            "test artist|test track",
+            [
+                {
+                    "score": 1.0,
+                    "recording_id": "rec-abc",
+                    "artist": "Test Artist",
+                    "title": "Test Track",
+                    "duration_s": 1.0,
+                }
+            ],
+        )
+        cache.put("mb-search-100", "oceanlab|sky falls down armin van buuren remix", [])
+        fetch = FakeFetch(_two_page_payloads())
+
+        [diff] = generate_diff(db, [flac_with_tags], client=RealMbClient(fetch=fetch))
+
+        assert diff.after["album"] == "Sky Falls Down"
+        assert not [
+            url
+            for url in fetch.urls
+            if url.startswith("https://musicbrainz.org/ws/2/recording?query=")
+        ]
 
 
 # ---------------------------------------------------------------------------

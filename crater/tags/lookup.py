@@ -23,10 +23,12 @@ Flow per track:
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
+from urllib.parse import urlencode
 
 from crater.db.repo import SourceCacheRepo, TrackRepo
 from crater.tags.art import ArtStager, read_art
@@ -126,25 +128,21 @@ class LookupConfig:
 # Real client (import-guarded so tests can run without the dependencies)
 # ---------------------------------------------------------------------------
 
-_useragent_set = False
+
+_LUCENE_SPECIAL = re.compile(r'([+\-&|!(){}\[\]\^"~*?:\\\/])')
 
 
-def _set_useragent() -> None:
-    """MB rejects requests from the default useragent; set it once per process."""
-    global _useragent_set
-    if _useragent_set:
-        return
-    import musicbrainzngs
-
-    musicbrainzngs.set_useragent("crater", "0.1.0", "https://github.com/jydiw/crater")
-    _useragent_set = True
+def _lucene_escape(value: str) -> str:
+    """Escape and lowercase a search value the way musicbrainzngs did, so the
+    hits, and the cache built from them, stay the same."""
+    return _LUCENE_SPECIAL.sub(r"\\\1", value).lower()
 
 
 def _parse_search_entry(entry: dict[str, Any]) -> RecordingMatch | None:
     """Build a candidate from one MB search hit; None when the hit is malformed."""
     try:
         recording_id = entry["id"]
-        score = int(entry["ext:score"]) / 100
+        score = int(entry["score"]) / 100
         length = entry.get("length")
         duration_s = int(length) / 1000 if length is not None else None
     except (KeyError, TypeError, ValueError):
@@ -165,18 +163,12 @@ class RealMbClient:
     fetch: Fetcher = get_json
 
     def search_recording(self, artist: str, title: str) -> list[RecordingMatch]:
-        import musicbrainzngs
-
-        _set_useragent()
-        self.rate_limiter.acquire("musicbrainz", MB_RPS)
-        try:
-            response = musicbrainzngs.search_recordings(
-                artist=artist, recording=title, limit=MB_SEARCH_LIMIT
-            )
-        except musicbrainzngs.MusicBrainzError as e:
-            raise MBLookupError(f"MusicBrainz API error: {e}") from e
-
-        parsed = (_parse_search_entry(x) for x in response.get("recording-list", []))
+        query = f"artist:({_lucene_escape(artist)}) recording:({_lucene_escape(title)})"
+        params = urlencode({"query": query, "limit": MB_SEARCH_LIMIT, "fmt": "json"})
+        hits = self._get(f"{MB_WS}/recording?{params}").get("recordings")
+        if not isinstance(hits, list):
+            raise MBLookupError("MusicBrainz recording search: no recording list")
+        parsed = (_parse_search_entry(x) for x in hits)
         return [m for m in parsed if m is not None]
 
     def fingerprint_and_lookup(self, path: Path) -> list[AcoustIdMatch]:
