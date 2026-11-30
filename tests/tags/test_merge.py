@@ -181,6 +181,110 @@ class TestWinners:
 
 
 # ---------------------------------------------------------------------------
+# Date parts
+# ---------------------------------------------------------------------------
+
+_DATE_ORDER = {
+    f: ("first",) for f in ("release_year", "release_month", "release_day")
+}
+
+
+class TestDateParts:
+    def test_a_year_only_date_clears_the_files_month_and_day(self) -> None:
+        src = StubSource("first", {"release_year": "2004"})
+        result = _merge(
+            _ctx(release_year="2002", release_month="3", release_day="4"),
+            _DATE_ORDER,
+            src,
+        )
+        assert (
+            result.after["release_year"],
+            result.after["release_month"],
+            result.after["release_day"],
+        ) == ("2004", None, None)
+        assert result.winners == {
+            "release_year": "first",
+            "release_month": "first",
+            "release_day": "first",
+        }
+
+    def test_an_unchanged_year_still_clears_the_month_and_day(self) -> None:
+        src = StubSource("first", {"release_year": "2002"})
+        result = _merge(
+            _ctx(release_year="2002", release_month="9", release_day="23"),
+            _DATE_ORDER,
+            src,
+        )
+        assert (
+            result.after["release_month"],
+            result.after["release_day"],
+        ) == (None, None)
+        assert result.winners == {"release_month": "first", "release_day": "first"}
+
+    def test_the_parts_come_from_the_source_that_supplied_the_year(self) -> None:
+        first = StubSource("first", {"release_year": "2004"})
+        second = StubSource(
+            "second",
+            {"release_year": "2001", "release_month": "5", "release_day": "6"},
+        )
+        order = {
+            f: ("first", "second")
+            for f in ("release_year", "release_month", "release_day")
+        }
+        result = _merge(_ctx(), order, first, second)
+        assert (
+            result.after["release_year"],
+            result.after["release_month"],
+            result.after["release_day"],
+        ) == ("2004", None, None)
+        assert result.winners == {"release_year": "first"}
+
+    def test_no_year_supplied_leaves_the_parts_as_today(self) -> None:
+        src = StubSource("first", {"release_month": "5"})
+        result = _merge(
+            _ctx(release_year="2002", release_month="3", release_day="4"),
+            _DATE_ORDER,
+            src,
+        )
+        assert (
+            result.after["release_year"],
+            result.after["release_month"],
+            result.after["release_day"],
+        ) == ("2002", "5", "4")
+
+    def test_a_preserved_year_leaves_all_three_alone(self) -> None:
+        src = StubSource(
+            "first",
+            {"release_year": "2004", "release_month": "1", "release_day": "2"},
+        )
+        result = _merge(
+            _ctx(release_year="2002", release_month="3", release_day="4"),
+            _DATE_ORDER,
+            src,
+            preserve_if_set=("release_year",),
+        )
+        assert (
+            result.after["release_year"],
+            result.after["release_month"],
+            result.after["release_day"],
+        ) == ("2002", "3", "4")
+
+    def test_a_preserved_month_is_kept(self) -> None:
+        src = StubSource("first", {"release_year": "2004"})
+        result = _merge(
+            _ctx(release_year="2002", release_month="3", release_day="4"),
+            _DATE_ORDER,
+            src,
+            preserve_if_set=("release_month",),
+        )
+        assert (
+            result.after["release_year"],
+            result.after["release_month"],
+            result.after["release_day"],
+        ) == ("2004", "3", None)
+
+
+# ---------------------------------------------------------------------------
 # Default table
 # ---------------------------------------------------------------------------
 

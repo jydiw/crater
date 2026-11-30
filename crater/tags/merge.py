@@ -76,6 +76,9 @@ DEFAULT_FIELD_SOURCES: dict[str, tuple[str, ...]] = {
 }
 
 
+_DATE_PARTS = ("release_month", "release_day")
+
+
 @dataclass
 class MergeResult:
     after: dict[str, str | None]
@@ -102,8 +105,12 @@ def merge_proposals(
     winners: dict[str, str] = {}
     resolved: set[str] = set()
     proposals: dict[str, dict[str, str | None]] = {}
+    year_source: str | None = None
 
     def preserved(name: str) -> bool:
+        # A kept year keeps its month and day, so the date stays one Release's.
+        if name in _DATE_PARTS and preserved("release_year"):
+            return True
         return name in preserve_if_set and bool(ctx.before.get(name))
 
     def wanted_from(source_name: str) -> frozenset[str]:
@@ -131,6 +138,19 @@ def merge_proposals(
             after[field_name] = value
             if value != ctx.before.get(field_name):
                 winners[field_name] = source.name
+            if field_name == "release_year":
+                year_source = source_name
             break
+
+    # A date mixed from two Releases is wrong, so the source that supplies the
+    # year supplies the month and day too, empty when it has none.
+    if year_source is not None:
+        for part in _DATE_PARTS:
+            if preserved(part):
+                continue
+            after[part] = proposals[year_source].get(part)
+            winners.pop(part, None)
+            if after[part] != ctx.before.get(part):
+                winners[part] = sources[year_source].name
 
     return MergeResult(after=after, winners=winners, supplied=resolved)
