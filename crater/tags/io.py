@@ -294,6 +294,10 @@ def _id3_frame(name: str, val: str) -> mutagen.id3.Frame:
         return mutagen.id3.UFID(owner=desc, data=val.encode("utf-8"))
     if kind == "TXXX":
         return mutagen.id3.TXXX(encoding=3, desc=desc, text=[val])
+    if kind == "COMM":
+        # COMM:<description>:<language>; the description may hold colons.
+        desc, _, lang = desc.rpartition(":")
+        return mutagen.id3.COMM(encoding=3, lang=lang, desc=desc, text=[val])
     return mutagen.id3.Frames[kind](encoding=3, text=[val])
 
 
@@ -355,8 +359,15 @@ def _set_texts(
         if name in tags:
             del tags[name]
     elif isinstance(audio, mutagen.mp3.MP3):
-        frame = _id3_frame(name, texts[0])
+        # An existing frame of any kind is edited in place, so it keeps what
+        # its name does not carry: the encoding, and a comment's description
+        # and language as the file spells them.
+        frame = tags[name] if name in tags else _id3_frame(name, texts[0])
         frame.text = texts
+        # A frame another tool saved as Latin-1 cannot hold a restored text
+        # beyond it; mutagen would raise on save.
+        if frame.encoding == 0 and any(ord(c) > 0xFF for t in texts for c in t):
+            frame.encoding = 3
         tags[name] = frame
     else:
         tags[name] = texts
@@ -378,6 +389,25 @@ def old_copies(path: Path) -> dict[str, list[Removal]]:
         if found:
             copies[f] = found
     return copies
+
+
+def comment_values(path: Path) -> list[Removal]:
+    """Every non-empty comment value the file holds, one Removal per value, text
+    exactly as stored: on MP3 each COMM frame, whatever its description and
+    language; on FLAC the `comment` and `description` values."""
+    audio = _open(path)
+    if audio.tags is None:
+        return []
+    if isinstance(audio, mutagen.mp3.MP3):
+        names = [frame.HashKey for frame in audio.tags.getall("COMM")]
+    else:
+        names = ["comment", "description"]
+    return [
+        Removal(name, text)
+        for name in names
+        for text in _texts(audio, name)
+        if text.strip()
+    ]
 
 
 def remove_tags(

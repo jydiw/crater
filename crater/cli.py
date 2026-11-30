@@ -167,6 +167,8 @@ def tags_diff(
         fingerprint_enabled=acoustid_key is not None,
         replace_art=replace_art,
         field_sources=field_sources,
+        keep_sites=cfg_mod.tags_cleanup_keep_sites(crater_cfg),
+        stamps=cfg_mod.tags_cleanup_stamps(crater_cfg),
     )
     limiter = RateLimiter()
     client = RealMbClient(acoustid_key=acoustid_key, rate_limiter=limiter)

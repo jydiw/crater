@@ -3,6 +3,7 @@ import sys
 import tomllib
 from pathlib import Path
 
+from crater.tags.cleanup import DEFAULT_KEEP_SITES
 from crater.tags.enrich import ART_FIELD
 from crater.tags.errors import ConfigError
 
@@ -33,6 +34,12 @@ acoustid_medium_threshold = 0.75   # score ≥ this → confidence=medium (revie
 # [tags.sources]                   # per-field source priority, highest first.
 # genre = ["deezer", "itunes", "musicbrainz"]
 # bpm = ["deezer"]                 # [] means "never propose it"
+
+# [tags.cleanup]                   # Distributor stamps to remove from comments
+# keep_sites = ["bandcamp.com", "beatport.com", "junodownload.com", "traxsource.com"]
+#                                  # web addresses on these sites (and subdomains)
+#                                  # are kept; a list here replaces this one
+# stamps = []                      # whole comments to remove, ignoring case
 """
 
 _DEFAULT_PRESERVE_IF_SET: tuple[str, ...] = ("bpm",)
@@ -133,6 +140,33 @@ def tags_sources(cfg: dict[str, object]) -> dict[str, tuple[str, ...]]:
             )
         sources[field_name] = tuple(names)
     return sources
+
+
+def _cleanup_list(
+    cfg: dict[str, object], key: str, default: tuple[str, ...]
+) -> tuple[str, ...]:
+    tags = cfg.get("tags", {})
+    assert isinstance(tags, dict)
+    cleanup = tags.get("cleanup", {})
+    if not isinstance(cleanup, dict):
+        raise ConfigError(f"tags.cleanup must be a table, got {type(cleanup).__name__}")
+    val = cleanup.get(key)
+    if val is None:
+        return default
+    if not isinstance(val, list) or not all(isinstance(v, str) for v in val):
+        raise ConfigError(f"tags.cleanup.{key} must be a list of strings, got {val!r}")
+    return tuple(val)
+
+
+def tags_cleanup_keep_sites(cfg: dict[str, object]) -> tuple[str, ...]:
+    """Sites whose web addresses are Store marks. A configured list replaces
+    the shipped one."""
+    return _cleanup_list(cfg, "keep_sites", DEFAULT_KEEP_SITES)
+
+
+def tags_cleanup_stamps(cfg: dict[str, object]) -> tuple[str, ...]:
+    """Whole comment values removed as Distributor stamps."""
+    return _cleanup_list(cfg, "stamps", ())
 
 
 def tags_art_sources(cfg: dict[str, object]) -> tuple[str, ...]:

@@ -8,6 +8,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
+import mutagen.flac
 import mutagen.id3
 import mutagen.mp3
 import pytest
@@ -1988,3 +1989,113 @@ class TestOldCopiesInTheDiff:
         assert diff is not None
         assert diff.removals == []
         assert "old copy" not in diff.notes
+
+
+# ---------------------------------------------------------------------------
+# Distributor stamps in the comments become removals
+# ---------------------------------------------------------------------------
+
+
+def _commented(tmp_path: Path, comments: list[str]) -> Path:
+    path = _write_silent_flac(
+        tmp_path / "commented.flac",
+        tags={"title": "Test Track", "artist": "Test Artist"},
+    )
+    audio = mutagen.flac.FLAC(path)
+    assert audio.tags is not None
+    audio.tags["comment"] = comments
+    audio.save()
+    return path
+
+
+class TestCommentCleanup:
+    def test_a_matched_track_gets_its_stamp_removed_beside_the_field_changes(
+        self, db: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        path = _commented(
+            tmp_path,
+            ["www.promo.example.net", "Visit https://artist.bandcamp.com", "Dm - 7A"],
+        )
+        row = _register(db, path)
+        client = StubClient(matches=[AcoustIdMatch(0.95, "rec-abc")])
+
+        diff = lookup_track(db, client, row, lookup_cfg=_cfg())
+
+        assert diff is not None
+        assert diff.decision == "accept"
+        assert diff.after["title"] == "MB Title"
+        assert diff.removals == [Removal("comment", "www.promo.example.net")]
+        assert "comment: web address" in diff.notes
+
+    def test_an_unmatched_track_gets_a_diff_with_only_the_removal(
+        self, db: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        path = _commented(tmp_path, ["Free download at files.example.org"])
+        row = _register(db, path)
+
+        diff = lookup_track(db, StubClient(), row, lookup_cfg=_cfg())
+
+        assert diff is not None
+        assert (diff.decision, diff.confidence) == ("review", "review")
+        assert diff.changed_fields() == []
+        assert diff.removals == [
+            Removal("comment", "Free download at files.example.org")
+        ]
+        assert diff.notes == "identity: none; comment: web address"
+
+    def test_a_store_mark_and_a_note_are_left_alone(
+        self, db: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        path = _commented(tmp_path, ["www.beatport.com", "8A - Energy 7"])
+        row = _register(db, path)
+
+        assert lookup_track(db, StubClient(), row, lookup_cfg=_cfg()) is None
+
+    def test_the_stamp_list_comes_from_the_config(
+        self, db: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        path = _commented(tmp_path, ["qxr crew", "Ripped by QXR CREW"])
+        row = _register(db, path)
+
+        diff = lookup_track(
+            db, StubClient(), row, lookup_cfg=_cfg(stamps=("QXR CREW",))
+        )
+
+        assert diff is not None
+        assert diff.removals == [Removal("comment", "qxr crew")]
+        assert "comment: stamp list" in diff.notes
+
+    def test_a_custom_keep_list_replaces_the_shipped_one(
+        self, db: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        path = _commented(tmp_path, ["www.promo.example.net", "artist.bandcamp.com"])
+        row = _register(db, path)
+
+        diff = lookup_track(
+            db, StubClient(), row, lookup_cfg=_cfg(keep_sites=("example.net",))
+        )
+
+        assert diff is not None
+        assert diff.removals == [Removal("comment", "artist.bandcamp.com")]
+
+    def test_stamps_follow_the_old_copies(
+        self, db: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        path = _commented(tmp_path, ["www.promo.example.net"])
+        audio = mutagen.flac.FLAC(path)
+        assert audio.tags is not None
+        audio.tags["organization"] = ["Old Label"]
+        audio.save()
+        row = _register(db, path)
+        client = StubClient(matches=[AcoustIdMatch(0.95, "rec-abc")])
+
+        diff = lookup_track(db, client, row, lookup_cfg=_cfg())
+
+        assert diff is not None
+        assert diff.removals == [
+            Removal("organization", "Old Label"),
+            Removal("comment", "www.promo.example.net"),
+        ]
+        assert diff.notes.endswith(
+            "label: old copy under organization; comment: web address"
+        )

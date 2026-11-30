@@ -2,7 +2,10 @@
 
 CSV format: two rows per track (row_kind=before/after), one column per
 taggable field. Per-track decision/confidence/notes on the "after" row, and
-its removals: one `name = text` per line; deleting a line rejects it.
+its removals: one `name = text` per line; deleting a line rejects it. In the
+name and the text, a backslash is written as `\\\\`, a line feed as `\\n` and a
+carriage return as `\\r`, so a multi-line comment stays on its one line; in the
+name, `=` is also written as `\\=`.
 
 Semantics:
   before = current file state (what's already in your file)
@@ -13,6 +16,7 @@ No diff rows are produced until MB lookup is implemented.
 """
 
 import csv
+import re
 import sqlite3
 from collections.abc import Callable, Iterable
 from pathlib import Path
@@ -165,20 +169,49 @@ def _row_dict(d: TrackDiff, kind: str) -> dict[str, object]:
     for f in TAGGABLE_FIELDS:
         row[f] = values.get(f) or ""
     row["removals"] = (
-        "\n".join(f"{r.name} = {r.text}" for r in d.removals) if kind == "after" else ""
+        "\n".join(f"{_escape_name(r.name)} = {_escape(r.text)}" for r in d.removals)
+        if kind == "after"
+        else ""
     )
     row["album_art"] = _art_cell(d, kind)
     return row
+
+
+_ESCAPES = {"\\": "\\\\", "\n": "\\n", "\r": "\\r"}
+_UNESCAPES = {v: k for k, v in _ESCAPES.items()}
+
+
+def _escape(text: str) -> str:
+    return re.sub(r"[\\\n\r]", lambda m: _ESCAPES[m[0]], text)
+
+
+def _unescape(text: str) -> str:
+    return re.sub(r"\\[\\nr]", lambda m: _UNESCAPES[m[0]], text)
+
+
+# A name holds no bare "=", so the first " = " on a line is the separator.
+_NAME_ESCAPES = _ESCAPES | {"=": "\\="}
+_NAME_UNESCAPES = {v: k for k, v in _NAME_ESCAPES.items()}
+
+
+def _escape_name(name: str) -> str:
+    return re.sub(r"[\\\n\r=]", lambda m: _NAME_ESCAPES[m[0]], name)
+
+
+def _unescape_name(name: str) -> str:
+    return re.sub(r"\\[\\nr=]", lambda m: _NAME_UNESCAPES[m[0]], name)
 
 
 def _parse_removals(cell: str) -> list[Removal]:
     """Lines without " = " are ignored: a blank or half-deleted line rejects
     that removal rather than failing the whole CSV."""
     removals: list[Removal] = []
-    for line in cell.splitlines():
+    # Not str.splitlines: that also splits on characters such as U+2028 and
+    # \x0b, which a comment text may hold unescaped.
+    for line in re.split(r"\r\n|\n|\r", cell):
         name, sep, text = line.partition(" = ")
         if sep:
-            removals.append(Removal(name, text))
+            removals.append(Removal(_unescape_name(name), _unescape(text)))
     return removals
 
 

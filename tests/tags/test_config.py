@@ -132,3 +132,73 @@ class TestReleaseFieldSources:
         assert field_sources["album_artist"] == ()
         assert field_sources["disc_no"] == ()
         assert unknown_field_names(field_sources) == ["mood"]
+
+
+class TestCleanup:
+    def test_absent_table_gives_the_shipped_sites_and_no_stamps(
+        self, xdg: Path
+    ) -> None:
+        cfg = cfg_mod.load()
+        assert cfg_mod.tags_cleanup_keep_sites(cfg) == (
+            "bandcamp.com",
+            "beatport.com",
+            "junodownload.com",
+            "traxsource.com",
+        )
+        assert cfg_mod.tags_cleanup_stamps(cfg) == ()
+
+    def test_configured_lists_replace_the_defaults(self, xdg: Path) -> None:
+        _write_config(
+            xdg,
+            '[tags.cleanup]\nkeep_sites = ["example.net"]\n'
+            'stamps = ["QXR CREW", "Zentrovia Promo"]\n',
+        )
+        cfg = cfg_mod.load()
+        assert cfg_mod.tags_cleanup_keep_sites(cfg) == ("example.net",)
+        assert cfg_mod.tags_cleanup_stamps(cfg) == ("QXR CREW", "Zentrovia Promo")
+
+    @pytest.mark.parametrize(
+        ("key", "value"),
+        [
+            ("keep_sites", '"example.net"'),
+            ("keep_sites", "[1]"),
+            ("stamps", '"QXR CREW"'),
+            ("stamps", "[true]"),
+        ],
+        ids=["keep_sites-string", "keep_sites-int", "stamps-string", "stamps-bool"],
+    )
+    def test_a_wrong_type_is_an_error(self, xdg: Path, key: str, value: str) -> None:
+        _write_config(xdg, f"[tags.cleanup]\n{key} = {value}\n")
+        getter = {
+            "keep_sites": cfg_mod.tags_cleanup_keep_sites,
+            "stamps": cfg_mod.tags_cleanup_stamps,
+        }[key]
+        with pytest.raises(
+            ConfigError, match=rf"tags\.cleanup\.{key} must be a list of strings"
+        ):
+            getter(cfg_mod.load())
+
+    def test_a_non_table_is_an_error(self, xdg: Path) -> None:
+        _write_config(xdg, '[tags]\ncleanup = "off"\n')
+        with pytest.raises(ConfigError, match=r"tags\.cleanup must be a table"):
+            cfg_mod.tags_cleanup_stamps(cfg_mod.load())
+
+    def test_the_scaffolded_config_shows_the_table_and_loads_to_the_defaults(
+        self, xdg: Path
+    ) -> None:
+        cfg_mod.load()
+        template = (xdg / "crater" / "config.toml").read_text()
+        assert "# [tags.cleanup]" in template
+        assert (
+            '# keep_sites = ["bandcamp.com", "beatport.com", "junodownload.com", '
+            '"traxsource.com"]' in template
+        )
+        assert "# stamps = []" in template
+        cfg = cfg_mod.load()
+        assert cfg_mod.tags_cleanup_keep_sites(cfg) == (
+            "bandcamp.com",
+            "beatport.com",
+            "junodownload.com",
+            "traxsource.com",
+        )
+        assert cfg_mod.tags_cleanup_stamps(cfg) == ()

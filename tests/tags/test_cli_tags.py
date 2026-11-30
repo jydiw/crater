@@ -15,6 +15,8 @@ from click.testing import CliRunner, Result
 
 from crater.cli import main
 from crater.db.repo import TrackRepo
+from crater.tags.errors import ConfigError
+from crater.tags.lookup import LookupConfig
 from crater.tags.models import ApplyResult
 
 
@@ -230,6 +232,50 @@ class TestCliDiffSources:
         for name in ("remixer", "catalog_number", "album_artist", "disc_no"):
             assert f"unknown tag field '{name}'" not in result.output
         assert "warning: unknown tag field 'mood' (skipped)" in result.output
+
+    @pytest.mark.parametrize("key", ["keep_sites", "stamps"])
+    def test_the_cleanup_lists_are_read_from_the_config(
+        self, cli: Callable[..., Result], tmp_path: Path, track_id: int, key: str
+    ) -> None:
+        config = tmp_path / "xdg" / "crater" / "config.toml"
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text(f'[tags.cleanup]\n{key} = "QXR CREW"\n')
+
+        # --track with no PATH registers nothing, so no lookup is attempted.
+        result = cli("tags", "diff", "--track", str(track_id))
+
+        assert isinstance(result.exception, ConfigError)
+        assert f"tags.cleanup.{key} must be a list of strings" in str(result.exception)
+
+    def test_the_cleanup_lists_reach_the_lookup(
+        self,
+        cli: Callable[..., Result],
+        tmp_path: Path,
+        track_id: int,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        config = tmp_path / "xdg" / "crater" / "config.toml"
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text(
+            "[tags.cleanup]\n"
+            'keep_sites = ["example.org"]\n'
+            'stamps = ["QXR CREW", "Zentrovia Promo"]\n'
+        )
+        seen: list[LookupConfig] = []
+
+        def _capture(*args: object, lookup_cfg: LookupConfig, **kw: object) -> list:
+            seen.append(lookup_cfg)
+            return []
+
+        monkeypatch.setattr("crater.cli.RealMbClient", lambda **kw: object())
+        monkeypatch.setattr("crater.cli.generate_diff", _capture)
+
+        result = cli("tags", "diff", "--track", str(track_id))
+
+        assert result.exit_code == 0
+        [lookup_cfg] = seen
+        assert lookup_cfg.keep_sites == ("example.org",)
+        assert lookup_cfg.stamps == ("QXR CREW", "Zentrovia Promo")
 
     def test_the_source_option_no_longer_exists(
         self, cli: Callable[..., Result], track_id: int

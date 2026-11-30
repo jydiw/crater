@@ -538,6 +538,26 @@ class TestApplyRemovals:
         assert "organization" not in vc
         row = TrackRepo(db).get_by_id(track_id)
         assert row is not None
+        assert row["tags_reviewed_at"] is None
+
+    def test_a_removal_only_apply_keeps_an_earlier_review(
+        self, db: sqlite3.Connection, track_id: int, apply_change
+    ) -> None:
+        TrackRepo(db).mark_reviewed(track_id, 1000)
+
+        apply_change(removals=[_OLD_LABEL])
+
+        row = TrackRepo(db).get_by_id(track_id)
+        assert row is not None
+        assert row["tags_reviewed_at"] == 1000
+
+    def test_a_field_change_with_a_removal_marks_the_track_reviewed(
+        self, db: sqlite3.Connection, track_id: int, apply_change
+    ) -> None:
+        apply_change(removals=[_OLD_LABEL], title="New Title")
+
+        row = TrackRepo(db).get_by_id(track_id)
+        assert row is not None
         assert row["tags_reviewed_at"] is not None
 
     def test_only_the_listed_removals_are_performed(

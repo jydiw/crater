@@ -15,6 +15,7 @@ import mutagen.mp3
 import pytest
 
 from crater.tags.io import (
+    comment_values,
     old_copies,
     read_tags,
     remove_tags,
@@ -751,3 +752,157 @@ def test_restore_counts_each_held_copy_once(
     held = restore_tags(path, [Removal(name, "Dup"), Removal(name, "Dup")])
     assert held == [Removal(name, "Dup")]
     assert raw_values(path, name) == ["Dup", "Dup"]
+
+
+# ---------------------------------------------------------------------------
+# Comment values: listed for cleanup, removed, written back
+# ---------------------------------------------------------------------------
+
+
+def _comm(desc: str, lang: str, *texts: str) -> mutagen.id3.COMM:
+    return mutagen.id3.COMM(encoding=3, lang=lang, desc=desc, text=list(texts))
+
+
+def test_mp3_lists_every_comment_frame_value(tmp_path: Path) -> None:
+    path = _mp3(tmp_path)
+    _add_id3(
+        path,
+        _comm("", "eng", "www.promo.example.net", "Dm - 7A"),
+        _comm("ID3v1 Comment", "XXX", "QXR CREW"),
+        _comm("Songs-DB_Custom1", "deu", "  "),
+        _txxx("COMMENT", "files.example.org"),
+        mutagen.id3.USLT(encoding=3, lang="eng", desc="", text="example.com"),
+        mutagen.id3.TIT2(encoding=3, text=["promo.example.net"]),
+    )
+    # In the file's frame order, which mutagen sets on save.
+    assert comment_values(path) == [
+        Removal("COMM:ID3v1 Comment:XXX", "QXR CREW"),
+        Removal("COMM::eng", "www.promo.example.net"),
+        Removal("COMM::eng", "Dm - 7A"),
+    ]
+
+
+def test_flac_lists_every_comment_and_description_value(tmp_path: Path) -> None:
+    path = _flac(tmp_path)
+    audio = mutagen.flac.FLAC(path)
+    if audio.tags is None:
+        audio.add_tags()
+    assert audio.tags is not None
+    audio.tags["comment"] = ["www.promo.example.net", " Dm - 7A "]
+    audio.tags["description"] = ["QXR CREW", ""]
+    audio.tags["title"] = ["promo.example.net"]
+    audio.tags["comments"] = ["files.example.org"]
+    audio.save()
+    assert comment_values(path) == [
+        Removal("comment", "www.promo.example.net"),
+        Removal("comment", " Dm - 7A "),
+        Removal("description", "QXR CREW"),
+    ]
+
+
+def test_a_file_without_comments_lists_none(tmp_path: Path) -> None:
+    assert comment_values(_mp3(tmp_path)) == []
+    assert comment_values(_flac(tmp_path)) == []
+
+
+def test_mp3_remove_one_comment_value_keeps_the_frame_as_it_was(
+    tmp_path: Path,
+) -> None:
+    path = _mp3(tmp_path)
+    _add_id3(
+        path,
+        mutagen.id3.COMM(
+            encoding=1, lang="deu", desc="Notes", text=["QXR CREW", "Dm - 7A"]
+        ),
+    )
+    missing = remove_tags(path, [Removal("COMM:Notes:deu", "QXR CREW")])
+    frame = _id3(path)["COMM:Notes:deu"]
+    assert missing == []
+    assert frame.text == ["Dm - 7A"]
+    assert (frame.desc, frame.lang, frame.encoding) == ("Notes", "deu", 1)
+
+
+def test_mp3_remove_the_last_comment_value_deletes_the_frame(tmp_path: Path) -> None:
+    path = _mp3(tmp_path)
+    _add_id3(path, _comm("", "eng", "QXR CREW"), _comm("Other", "eng", "Dm - 7A"))
+    missing = remove_tags(path, [Removal("COMM::eng", "QXR CREW")])
+    id3 = _id3(path)
+    assert missing == []
+    assert "COMM::eng" not in id3
+    assert id3["COMM:Other:eng"].text == ["Dm - 7A"]
+
+
+def test_mp3_restore_into_a_missing_comment_frame_keeps_description_and_language(
+    tmp_path: Path,
+) -> None:
+    path = _mp3(tmp_path)
+    held = restore_tags(
+        path,
+        [
+            Removal("COMM:ID3v1 Comment:XXX", "QXR CREW"),
+            Removal("COMM:a:b:fra", "www.promo.example.net"),
+            Removal("COMM::eng", "Dm - 7A"),
+        ],
+    )
+    id3 = _id3(path)
+    assert held == []
+    first = id3["COMM:ID3v1 Comment:XXX"]
+    assert (first.desc, first.lang, first.text) == (
+        "ID3v1 Comment",
+        "XXX",
+        ["QXR CREW"],
+    )
+    colon = id3["COMM:a:b:fra"]
+    assert (colon.desc, colon.lang, colon.text) == (
+        "a:b",
+        "fra",
+        ["www.promo.example.net"],
+    )
+    plain = id3["COMM::eng"]
+    assert (plain.desc, plain.lang, plain.text) == ("", "eng", ["Dm - 7A"])
+
+
+def test_mp3_restore_into_an_existing_comment_frame_edits_it_in_place(
+    tmp_path: Path,
+) -> None:
+    path = _mp3(tmp_path)
+    _add_id3(
+        path, mutagen.id3.COMM(encoding=1, lang="deu", desc="Notes", text=["Dm - 7A"])
+    )
+    held = restore_tags(path, [Removal("COMM:Notes:deu", "QXR CREW")])
+    frame = _id3(path)["COMM:Notes:deu"]
+    assert held == []
+    assert frame.text == ["Dm - 7A", "QXR CREW"]
+    assert frame.encoding == 1
+
+
+def test_mp3_restore_beyond_latin1_into_a_latin1_frame_switches_it_to_utf8(
+    tmp_path: Path,
+) -> None:
+    path = _mp3(tmp_path)
+    _add_id3(
+        path, mutagen.id3.COMM(encoding=0, lang="eng", desc="Notes", text=["Dm - 7A"])
+    )
+    held = restore_tags(path, [Removal("COMM:Notes:eng", "Zentrovia Promo ✦")])
+    frame = _id3(path)["COMM:Notes:eng"]
+    assert held == []
+    assert frame.text == ["Dm - 7A", "Zentrovia Promo ✦"]
+    assert frame.encoding == 3
+
+
+def test_mp3_restore_within_latin1_keeps_a_latin1_frame(tmp_path: Path) -> None:
+    path = _mp3(tmp_path)
+    _add_id3(
+        path, mutagen.id3.COMM(encoding=0, lang="eng", desc="Notes", text=["Dm - 7A"])
+    )
+    held = restore_tags(path, [Removal("COMM:Notes:eng", "Zentrovia Promo é")])
+    frame = _id3(path)["COMM:Notes:eng"]
+    assert held == []
+    assert frame.text == ["Dm - 7A", "Zentrovia Promo é"]
+    assert frame.encoding == 0
+
+
+def test_flac_notes_are_not_listed_as_comments(tmp_path: Path) -> None:
+    path = _flac(tmp_path)
+    _add_vorbis(path, {"notes": "www.promo.example.net"})
+    assert comment_values(path) == []

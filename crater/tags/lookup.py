@@ -21,7 +21,9 @@ Flow per track:
   6. Merge whatever was proposed over the file's values, build a TrackDiff.
      For each field a source supplied, every copy the file holds under one of
      the field's other tag names becomes a removal, so the value ends up under
-     the one name crater writes.
+     the one name crater writes. Then every comment value judged a
+     Distributor stamp (`cleanup.judge_comment`) becomes a removal, identified
+     or not.
   7. Decision/confidence are derived from the identity score bands; an
      unidentified track is always "review".
 """
@@ -37,6 +39,7 @@ from urllib.parse import urlencode
 
 from crater.db.repo import SourceCacheRepo, TrackRepo
 from crater.tags.art import ArtStager, read_art
+from crater.tags.cleanup import DEFAULT_KEEP_SITES, judge_comment
 from crater.tags.enrich import (
     MB_RPS,
     Fetcher,
@@ -45,7 +48,7 @@ from crater.tags.enrich import (
     get_json,
 )
 from crater.tags.errors import MBLookupError
-from crater.tags.io import old_copies, read_duration, read_tags
+from crater.tags.io import comment_values, old_copies, read_duration, read_tags
 from crater.tags.match import (
     artists_match,
     duration_close,
@@ -130,6 +133,8 @@ class LookupConfig:
     field_sources: dict[str, tuple[str, ...]] = field(
         default_factory=lambda: dict(DEFAULT_FIELD_SOURCES)
     )
+    keep_sites: tuple[str, ...] = DEFAULT_KEEP_SITES
+    stamps: tuple[str, ...] = ()
 
 
 # ---------------------------------------------------------------------------
@@ -537,6 +542,13 @@ def lookup_track(
         removals.extend(copies)
         names = ", ".join(dict.fromkeys(r.name for r in copies))
         ctx.notes.append(f"{field_name}: old copy under {names}")
+    for comment in comment_values(path):
+        verdict = judge_comment(
+            comment.text, keep_sites=lookup_cfg.keep_sites, stamps=lookup_cfg.stamps
+        )
+        if verdict.startswith("remove: "):
+            removals.append(comment)
+            ctx.notes.append(f"{comment.name}: {verdict.removeprefix('remove: ')}")
 
     # Art alone is a diff worth reviewing, even when every text field agrees;
     # so are removals, and a missing official Release, which the user has to

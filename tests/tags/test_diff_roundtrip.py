@@ -510,6 +510,60 @@ class TestCsvRemovals:
         [loaded] = read_diff_csv(out)
         assert loaded.removals == _REMOVALS
 
+    def test_a_multi_line_text_stays_on_one_line_and_round_trips(
+        self, tmp_path: Path, flac_with_tags: Path
+    ) -> None:
+        diff = _make_diff(1, flac_with_tags)
+        diff.removals = [
+            Removal("comment", "QXR CREW\nwww.promo.example.net\r\nC:\\rips\\n"),
+            Removal("description", "plain"),
+        ]
+        out = tmp_path / "diff.csv"
+        write_diff_csv([diff], out)
+
+        with out.open(newline="") as f:
+            rows = list(csv.DictReader(f))
+        assert rows[1]["removals"] == (
+            "comment = QXR CREW\\nwww.promo.example.net\\r\\nC:\\\\rips\\\\n\n"
+            "description = plain"
+        )
+        [loaded] = read_diff_csv(out)
+        assert loaded.removals == diff.removals
+
+    @pytest.mark.parametrize(
+        "removal",
+        [
+            Removal("comment", "QXR CREW\u2028www.promo.example.net"),
+            Removal("comment", "QXR CREW\x0bwww.promo.example.net"),
+            Removal("COMM:a = b:eng", "www.promo.example.net"),
+            Removal("COMM:two\nlines:eng", "www.promo.example.net"),
+            Removal("COMM:C:\\rips\\n = x\r:eng", "a = b"),
+        ],
+        ids=["u2028-text", "vt-text", "equals-name", "lf-name", "mixed-name"],
+    )
+    def test_any_name_and_text_round_trip(
+        self, tmp_path: Path, flac_with_tags: Path, removal: Removal
+    ) -> None:
+        diff = _make_diff(1, flac_with_tags)
+        diff.removals = [removal, Removal("description", "plain")]
+        out = tmp_path / "diff.csv"
+        write_diff_csv([diff], out)
+
+        [loaded] = read_diff_csv(out)
+        assert loaded.removals == diff.removals
+
+    def test_a_plain_name_is_written_as_is(
+        self, tmp_path: Path, flac_with_tags: Path
+    ) -> None:
+        diff = _make_diff(1, flac_with_tags)
+        diff.removals = [Removal("COMM:Promo:eng", "a = b")]
+        out = tmp_path / "diff.csv"
+        write_diff_csv([diff], out)
+
+        with out.open(newline="") as f:
+            rows = list(csv.DictReader(f))
+        assert rows[1]["removals"] == "COMM:Promo:eng = a = b"
+
     def test_a_deleted_line_is_not_read_back(
         self, tmp_path: Path, flac_with_tags: Path
     ) -> None:

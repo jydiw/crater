@@ -167,7 +167,9 @@ def _apply_track(
     db_updates: dict[str, object] = {f: to_db_value(f, v) for f, v in updates.items()}
     repo = TrackRepo(conn)
     repo.update_tags(d.track_id, db_updates)
-    repo.mark_reviewed(d.track_id, int(time.time()))
+    # Removals alone review nothing: the Track still needs its lookup.
+    if history:
+        repo.mark_reviewed(d.track_id, int(time.time()))
 
     change_repo = ChangeRepo(conn)
     for field_name, before_val, after_val in history:
