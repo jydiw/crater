@@ -6,6 +6,7 @@ the raw tag under the name in the CLAUDE.md data model table, and the reverse.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 
 import mutagen.flac
@@ -13,10 +14,16 @@ import mutagen.id3
 import mutagen.mp3
 import pytest
 
-from crater.tags.io import read_tags, write_tags
-from crater.tags.models import TrackTags
+from crater.tags.io import (
+    old_copies,
+    read_tags,
+    remove_tags,
+    restore_tags,
+    write_tags,
+)
+from crater.tags.models import Removal, TrackTags
 from tests.conftest import _write_silent_flac
-from tests.tags.conftest import _write_silent_mp3
+from tests.tags.conftest import _write_silent_mp3, raw_values, set_raw_values
 
 _REC = "11111111-1111-1111-1111-111111111111"
 _REL = "22222222-2222-2222-2222-222222222222"
@@ -236,7 +243,7 @@ def test_flac_write_puts_every_field_under_its_vorbis_name(tmp_path: Path) -> No
     assert vc["date"] == ["1999-03-22"]
     assert vc["tracknumber"] == ["1"]
     assert vc["genre"] == ["IDM"]
-    assert vc["organization"] == ["Warp"]
+    assert vc["label"] == ["Warp"]
     assert vc["initialkey"] == ["Fm - 4A"]
     assert vc["bpm"] == ["127"]
     assert vc["musicbrainz_trackid"] == [_REC]
@@ -278,7 +285,7 @@ def test_flac_cleared_field_removes_its_comment(tmp_path: Path) -> None:
         "date",
         "tracknumber",
         "genre",
-        "organization",
+        "label",
         "initialkey",
         "bpm",
         "musicbrainz_trackid",
@@ -462,3 +469,285 @@ def test_flac_a_changed_disc_number_is_written_bare(tmp_path: Path) -> None:
     _add_vorbis(path, {"discnumber": "1/2"})
     write_tags(path, TrackTags(disc_no=2))
     assert _vorbis(path)["discnumber"] == ["2"]
+
+
+# ---------------------------------------------------------------------------
+# Old tag names: read when the written name is absent
+# ---------------------------------------------------------------------------
+
+
+def _txxx(desc: str, *texts: str) -> mutagen.id3.TXXX:
+    return mutagen.id3.TXXX(encoding=3, desc=desc, text=list(texts))
+
+
+@pytest.mark.parametrize(
+    ("desc", "field"),
+    [
+        ("DISCOGS_LABEL", "label"),
+        ("CATALOGUENUMBER", "catalog_number"),
+        ("DISCOGS_CATALOG", "catalog_number"),
+        ("ALBUM ARTIST", "album_artist"),
+    ],
+)
+def test_mp3_reads_a_field_held_only_under_an_old_name(
+    tmp_path: Path, desc: str, field: str
+) -> None:
+    path = _mp3(tmp_path)
+    _add_id3(path, _txxx(desc, "Old Copy Value"))
+    assert getattr(read_tags(path), field) == "Old Copy Value"
+
+
+@pytest.mark.parametrize(
+    ("name", "field"),
+    [
+        ("organization", "label"),
+        ("publisher", "label"),
+        ("catalogid", "catalog_number"),
+        ("labelno", "catalog_number"),
+        ("album artist", "album_artist"),
+        ("ensemble", "album_artist"),
+    ],
+)
+def test_flac_reads_a_field_held_only_under_an_old_name(
+    tmp_path: Path, name: str, field: str
+) -> None:
+    path = _flac(tmp_path)
+    _add_vorbis(path, {name: "Old Copy Value"})
+    assert getattr(read_tags(path), field) == "Old Copy Value"
+
+
+def test_mp3_the_written_name_wins_over_an_old_name(tmp_path: Path) -> None:
+    path = _mp3(tmp_path)
+    _add_id3(
+        path,
+        mutagen.id3.TPUB(encoding=3, text=["Written Label"]),
+        _txxx("DISCOGS_LABEL", "Old Label"),
+    )
+    assert read_tags(path).label == "Written Label"
+
+
+def test_flac_the_written_name_wins_over_an_old_name(tmp_path: Path) -> None:
+    path = _flac(tmp_path)
+    _add_vorbis(path, {"label": "Written Label", "organization": "Old Label"})
+    assert read_tags(path).label == "Written Label"
+
+
+def test_mp3_an_empty_written_name_falls_through_to_an_old_name(
+    tmp_path: Path,
+) -> None:
+    path = _mp3(tmp_path)
+    _add_id3(
+        path,
+        _txxx("CATALOGNUMBER", " "),
+        _txxx("DISCOGS_CATALOG", "OLD-002"),
+    )
+    assert read_tags(path).catalog_number == "OLD-002"
+
+
+def test_mp3_table_order_decides_between_two_old_names(tmp_path: Path) -> None:
+    path = _mp3(tmp_path)
+    _add_id3(
+        path,
+        _txxx("DISCOGS_CATALOG", "SECOND-002"),
+        _txxx("CATALOGUENUMBER", "FIRST-001"),
+    )
+    assert read_tags(path).catalog_number == "FIRST-001"
+
+
+def test_flac_table_order_decides_between_two_old_names(tmp_path: Path) -> None:
+    path = _flac(tmp_path)
+    _add_vorbis(path, {"ensemble": "Second Artist", "album artist": "First Artist"})
+    assert read_tags(path).album_artist == "First Artist"
+
+
+# ---------------------------------------------------------------------------
+# Old copies: listed, removed, written back
+# ---------------------------------------------------------------------------
+
+
+def test_mp3_lists_each_value_under_an_old_name_as_its_own_copy(
+    tmp_path: Path,
+) -> None:
+    path = _mp3(tmp_path)
+    _add_id3(
+        path,
+        mutagen.id3.TPUB(encoding=3, text=["Written Label"]),
+        _txxx("DISCOGS_LABEL", "Old Label"),
+        _txxx("CATALOGUENUMBER", "OLD-001", " OLD-002 "),
+        _txxx("DISCOGS_CATALOG", ""),
+        _txxx("ALBUM ARTIST", "Old Album Artist"),
+    )
+    assert old_copies(path) == {
+        "label": [Removal("TXXX:DISCOGS_LABEL", "Old Label")],
+        "catalog_number": [
+            Removal("TXXX:CATALOGUENUMBER", "OLD-001"),
+            Removal("TXXX:CATALOGUENUMBER", " OLD-002 "),
+        ],
+        "album_artist": [Removal("TXXX:ALBUM ARTIST", "Old Album Artist")],
+    }
+
+
+def test_flac_lists_each_value_under_an_old_name_as_its_own_copy(
+    tmp_path: Path,
+) -> None:
+    path = _flac(tmp_path)
+    audio = mutagen.flac.FLAC(path)
+    if audio.tags is None:
+        audio.add_tags()
+    assert audio.tags is not None
+    audio.tags["label"] = ["Written Label"]
+    audio.tags["organization"] = ["Old Label", "Other Old Label"]
+    audio.tags["publisher"] = [""]
+    audio.tags["labelno"] = ["OLD-001"]
+    audio.save()
+    assert old_copies(path) == {
+        "label": [
+            Removal("organization", "Old Label"),
+            Removal("organization", "Other Old Label"),
+        ],
+        "catalog_number": [Removal("labelno", "OLD-001")],
+    }
+
+
+def test_a_file_without_old_names_has_no_copies(tmp_path: Path) -> None:
+    assert old_copies(_mp3(tmp_path)) == {}
+    assert old_copies(_flac(tmp_path)) == {}
+
+
+def _old_mp3(tmp_path: Path) -> Path:
+    path = _mp3(tmp_path)
+    _add_id3(
+        path,
+        _txxx("CATALOGUENUMBER", "OLD-001", "OLD-002"),
+        _txxx("DISCOGS_LABEL", "Old Label"),
+    )
+    return path
+
+
+def _old_flac(tmp_path: Path) -> Path:
+    path = _flac(tmp_path)
+    audio = mutagen.flac.FLAC(path)
+    if audio.tags is None:
+        audio.add_tags()
+    assert audio.tags is not None
+    audio.tags["catalogid"] = ["OLD-001", "OLD-002"]
+    audio.tags["publisher"] = ["Old Label"]
+    audio.save()
+    return path
+
+
+def test_mp3_remove_takes_out_only_the_listed_values(tmp_path: Path) -> None:
+    path = _old_mp3(tmp_path)
+    missing = remove_tags(
+        path,
+        [
+            Removal("TXXX:CATALOGUENUMBER", "OLD-001"),
+            Removal("TXXX:DISCOGS_LABEL", "Old Label"),
+            Removal("TXXX:DISCOGS_LABEL", "Never There"),
+        ],
+    )
+    id3 = _id3(path)
+    assert missing == [Removal("TXXX:DISCOGS_LABEL", "Never There")]
+    assert id3["TXXX:CATALOGUENUMBER"].text == ["OLD-002"]
+    assert "TXXX:DISCOGS_LABEL" not in id3
+
+
+def test_flac_remove_takes_out_only_the_listed_values(tmp_path: Path) -> None:
+    path = _old_flac(tmp_path)
+    missing = remove_tags(
+        path,
+        [
+            Removal("catalogid", "OLD-001"),
+            Removal("publisher", "Old Label"),
+            Removal("publisher", "Never There"),
+        ],
+    )
+    vc = _vorbis(path)
+    assert missing == [Removal("publisher", "Never There")]
+    assert vc["catalogid"] == ["OLD-002"]
+    assert "publisher" not in vc
+
+
+def test_a_dry_run_remove_reports_but_leaves_the_file_alone(tmp_path: Path) -> None:
+    path = _old_flac(tmp_path)
+    missing = remove_tags(
+        path,
+        [Removal("catalogid", "OLD-001"), Removal("labelno", "Never There")],
+        dry_run=True,
+    )
+    vc = _vorbis(path)
+    assert missing == [Removal("labelno", "Never There")]
+    assert vc["catalogid"] == ["OLD-001", "OLD-002"]
+
+
+def test_mp3_restore_writes_back_what_the_file_does_not_hold(tmp_path: Path) -> None:
+    path = _mp3(tmp_path)
+    _add_id3(path, _txxx("CATALOGUENUMBER", "OLD-002"))
+    held = restore_tags(
+        path,
+        [
+            Removal("TXXX:CATALOGUENUMBER", "OLD-001"),
+            Removal("TXXX:CATALOGUENUMBER", "OLD-002"),
+            Removal("TXXX:DISCOGS_LABEL", "Old Label"),
+        ],
+    )
+    id3 = _id3(path)
+    assert held == [Removal("TXXX:CATALOGUENUMBER", "OLD-002")]
+    assert id3["TXXX:CATALOGUENUMBER"].text == ["OLD-002", "OLD-001"]
+    assert id3["TXXX:DISCOGS_LABEL"].text == ["Old Label"]
+
+
+def test_flac_restore_writes_back_what_the_file_does_not_hold(tmp_path: Path) -> None:
+    path = _flac(tmp_path)
+    _add_vorbis(path, {"catalogid": "OLD-002"})
+    held = restore_tags(
+        path,
+        [
+            Removal("catalogid", "OLD-001"),
+            Removal("catalogid", "OLD-002"),
+            Removal("publisher", "Old Label"),
+        ],
+    )
+    vc = _vorbis(path)
+    assert held == [Removal("catalogid", "OLD-002")]
+    assert vc["catalogid"] == ["OLD-002", "OLD-001"]
+    assert vc["publisher"] == ["Old Label"]
+
+
+def test_a_dry_run_restore_reports_but_leaves_the_file_alone(tmp_path: Path) -> None:
+    path = _flac(tmp_path)
+    held = restore_tags(
+        path,
+        [Removal("publisher", "Old Label")],
+        dry_run=True,
+    )
+    assert held == []
+    assert "publisher" not in _vorbis(path)
+
+
+_DUP_NAMES = pytest.mark.parametrize(
+    ("make", "name"),
+    [(_mp3, "TXXX:DISCOGS_LABEL"), (_flac, "organization")],
+    ids=["mp3", "flac"],
+)
+
+
+@_DUP_NAMES
+def test_restore_writes_back_every_copy_of_a_repeated_text(
+    tmp_path: Path, make: Callable[[Path], Path], name: str
+) -> None:
+    path = make(tmp_path)
+    held = restore_tags(path, [Removal(name, "Dup"), Removal(name, "Dup")])
+    assert held == []
+    assert raw_values(path, name) == ["Dup", "Dup"]
+
+
+@_DUP_NAMES
+def test_restore_counts_each_held_copy_once(
+    tmp_path: Path, make: Callable[[Path], Path], name: str
+) -> None:
+    path = make(tmp_path)
+    set_raw_values(path, name, ["Dup"])
+    held = restore_tags(path, [Removal(name, "Dup"), Removal(name, "Dup")])
+    assert held == [Removal(name, "Dup")]
+    assert raw_values(path, name) == ["Dup", "Dup"]

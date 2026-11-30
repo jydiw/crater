@@ -19,6 +19,9 @@ Flow per track:
      notes say so. When not identified: no MB tags, and the enrichers and art
      sources carry the diff on their own.
   6. Merge whatever was proposed over the file's values, build a TrackDiff.
+     For each field a source supplied, every copy the file holds under one of
+     the field's other tag names becomes a removal, so the value ends up under
+     the one name crater writes.
   7. Decision/confidence are derived from the identity score bands; an
      unidentified track is always "review".
 """
@@ -42,7 +45,7 @@ from crater.tags.enrich import (
     get_json,
 )
 from crater.tags.errors import MBLookupError
-from crater.tags.io import read_duration, read_tags
+from crater.tags.io import old_copies, read_duration, read_tags
 from crater.tags.match import (
     artists_match,
     duration_close,
@@ -69,6 +72,7 @@ from crater.tags.models import (
     ArtChange,
     Confidence,
     Decision,
+    Removal,
     TrackDiff,
 )
 from crater.tags.ratelimit import RateLimiter
@@ -524,9 +528,20 @@ def lookup_track(
 
     art = _propose_art(ctx, art_stager, lookup_cfg)
 
+    # Also when the supplied value equals the file's: a label held only under
+    # an old name still has to move to the written one.
+    removals: list[Removal] = []
+    for field_name, copies in old_copies(path).items():
+        if field_name not in merged.supplied:
+            continue
+        removals.extend(copies)
+        names = ", ".join(dict.fromkeys(r.name for r in copies))
+        ctx.notes.append(f"{field_name}: old copy under {names}")
+
     # Art alone is a diff worth reviewing, even when every text field agrees;
-    # so is a missing official Release, which the user has to pin by hand.
-    if before == merged.after and art is None and not no_release:
+    # so are removals, and a missing official Release, which the user has to
+    # pin by hand.
+    if before == merged.after and art is None and not removals and not no_release:
         return None
 
     decision, confidence = (
@@ -544,4 +559,5 @@ def lookup_track(
         notes="; ".join(ctx.notes),
         sources=merged.winners,
         art=art,
+        removals=removals,
     )

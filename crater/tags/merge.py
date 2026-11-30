@@ -79,7 +79,10 @@ DEFAULT_FIELD_SOURCES: dict[str, tuple[str, ...]] = {
 @dataclass
 class MergeResult:
     after: dict[str, str | None]
+    # Fields whose value changed, and the source that changed each.
     winners: dict[str, str]
+    # Fields any source gave a value for, changed or not.
+    supplied: set[str]
 
 
 def merge_proposals(
@@ -130,4 +133,4 @@ def merge_proposals(
                 winners[field_name] = source.name
             break
 
-    return MergeResult(after=after, winners=winners)
+    return MergeResult(after=after, winners=winners, supplied=resolved)

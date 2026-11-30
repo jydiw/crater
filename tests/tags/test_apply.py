@@ -17,10 +17,26 @@ import mutagen.flac
 import pytest
 
 from crater.db.repo import BatchRepo, ChangeRepo, TrackRepo
-from crater.tags.api import apply_diff, generate_diff, write_diff_csv
+from crater.tags.api import (
+    apply_diff,
+    format_history,
+    generate_diff,
+    revert_batch,
+    track_history,
+    write_diff_csv,
+)
 from crater.tags.art import ArtBlob, embed_art, read_art
+from crater.tags.errors import TagIOError
 from crater.tags.io import read_tags
-from crater.tags.models import TAGGABLE_FIELDS, ApplyResult, ArtChange, TrackDiff
+from crater.tags.models import (
+    TAGGABLE_FIELDS,
+    ApplyResult,
+    ArtChange,
+    Removal,
+    TrackDiff,
+    TrackTags,
+)
+from tests.tags.conftest import Labelled, raw_values
 
 EXISTING_JPEG = b"\xff\xd8\xff" + b"the file's own cover" * 2
 
@@ -481,3 +497,170 @@ class TestApplyDecision:
         result = apply_diff(db, csv)
 
         assert result.applied == 0
+
+
+# ---------------------------------------------------------------------------
+# Removals
+# ---------------------------------------------------------------------------
+
+# flac_with_tags holds its label only under the old name "organization".
+_OLD_LABEL = Removal("organization", "Test Label")
+
+
+def _vorbis(path: Path) -> mutagen.flac.VCFLACDict:
+    tags = mutagen.flac.FLAC(path).tags
+    assert tags is not None
+    return tags
+
+
+def _removal_csv(
+    db: sqlite3.Connection, path: Path, tmp_path: Path, *removals: Removal
+) -> Path:
+    track_id = _register(db, path)
+    diff = _mb_diff(track_id, path, _current_str_dict(path))
+    diff.removals = list(removals)
+    csv = tmp_path / "removals.csv"
+    write_diff_csv([diff], csv)
+    return csv
+
+
+class TestApplyRemovals:
+    def test_the_value_moves_under_the_written_name(
+        self, db: sqlite3.Connection, flac_with_tags: Path, track_id: int, apply_change
+    ) -> None:
+        result = apply_change(removals=[_OLD_LABEL])
+
+        vc = _vorbis(flac_with_tags)
+        assert result.errors == []
+        assert result.skipped_drift == []
+        assert result.applied == 1
+        assert vc["label"] == ["Test Label"]
+        assert "organization" not in vc
+        row = TrackRepo(db).get_by_id(track_id)
+        assert row is not None
+        assert row["tags_reviewed_at"] is not None
+
+    def test_only_the_listed_removals_are_performed(
+        self, flac_with_tags: Path, apply_change
+    ) -> None:
+        audio = mutagen.flac.FLAC(flac_with_tags)
+        assert audio.tags is not None
+        audio.tags["publisher"] = ["Other Label"]
+        audio.save()
+
+        apply_change(removals=[_OLD_LABEL])
+
+        vc = _vorbis(flac_with_tags)
+        assert vc["publisher"] == ["Other Label"]
+        assert vc["label"] == ["Test Label"]
+        assert "organization" not in vc
+
+    def test_each_removal_is_one_cleanup_change_row(
+        self, db: sqlite3.Connection, track_id: int, apply_change
+    ) -> None:
+        apply_change(removals=[_OLD_LABEL], title="New Title")
+
+        changes = {
+            (c["field"], c["old_value"], c["new_value"], c["source"])
+            for c in ChangeRepo(db).get_by_track(track_id)
+        }
+        assert changes == {
+            ("removed:organization", "Test Label", None, "cleanup"),
+            ("title", "Test Track", "New Title", "csv-apply"),
+        }
+
+    def test_history_shows_the_removal(
+        self, db: sqlite3.Connection, track_id: int, apply_change
+    ) -> None:
+        apply_change(removals=[_OLD_LABEL])
+
+        table = format_history(track_history(db, track_id))
+        assert "removed:organization" in table
+        assert "Test Label → —" in table
+        assert "cleanup" in table
+
+    @pytest.mark.parametrize("force", [False, True])
+    def test_a_removal_the_file_no_longer_holds_is_drift(
+        self,
+        db: sqlite3.Connection,
+        labelled: Labelled,
+        tmp_path: Path,
+        force: bool,
+    ) -> None:
+        old = labelled.old
+        csv = _removal_csv(
+            db, labelled.path, tmp_path, Removal(old.name, "Edited Label")
+        )
+
+        result = apply_diff(db, csv, force=force)
+
+        assert result.skipped_drift == [(labelled.track_id, f"removed:{old.name}")]
+        assert result.applied == 0
+        assert ChangeRepo(db).get_by_track(labelled.track_id) == []
+        assert raw_values(labelled.path, old.name) == ["Test Label"]
+        assert raw_values(labelled.path, labelled.written) is None
+
+    def test_dry_run_counts_the_removal_and_changes_nothing(
+        self, db: sqlite3.Connection, labelled: Labelled, tmp_path: Path
+    ) -> None:
+        old = labelled.old
+        csv = _removal_csv(
+            db,
+            labelled.path,
+            tmp_path,
+            old,
+            Removal(old.name, "Never There"),
+        )
+        file_bytes = labelled.path.read_bytes()
+
+        result = apply_diff(db, csv, dry_run=True)
+
+        assert result.applied == 1
+        assert result.skipped_drift == [(labelled.track_id, f"removed:{old.name}")]
+        assert labelled.path.read_bytes() == file_bytes
+        assert ChangeRepo(db).get_by_track(labelled.track_id) == []
+
+    def test_a_title_change_leaves_the_old_name_alone(
+        self, labelled: Labelled
+    ) -> None:
+        result = labelled.apply(title="New Title")
+
+        assert result.errors == []
+        assert raw_values(labelled.path, labelled.old.name) == ["Test Label"]
+        assert raw_values(labelled.path, labelled.written) is None
+
+    def test_removals_are_logged_when_the_write_that_follows_fails(
+        self,
+        db: sqlite3.Connection,
+        flac_with_tags: Path,
+        track_id: int,
+        apply_change,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        def _fail(path: Path, tags: TrackTags) -> None:
+            raise TagIOError("disk full")
+
+        monkeypatch.setattr("crater.tags.apply.write_tags", _fail)
+
+        result = apply_change(removals=[_OLD_LABEL], title="New Title")
+
+        assert result.errors == [
+            f"{flac_with_tags.resolve()}: file write failed: disk full"
+        ]
+        assert result.applied == 1
+        assert "organization" not in _vorbis(flac_with_tags)
+        changes = [
+            (c["field"], c["old_value"], c["new_value"], c["source"])
+            for c in ChangeRepo(db).get_by_track(track_id)
+        ]
+        assert changes == [("removed:organization", "Test Label", None, "cleanup")]
+        row = TrackRepo(db).get_by_id(track_id)
+        assert row is not None
+        assert row["title"] == "Test Track"
+        assert row["tags_reviewed_at"] is None
+
+        monkeypatch.undo()
+        reverted = revert_batch(db, result.batch_id)
+
+        assert reverted.errors == []
+        assert _vorbis(flac_with_tags)["organization"] == ["Test Label"]

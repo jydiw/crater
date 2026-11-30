@@ -173,6 +173,12 @@ class TestWinners:
         assert result.after["label"] == "Mine"
         assert result.after["title"] == "New"
 
+    def test_supplied_holds_every_field_a_source_gave_a_value_for(self) -> None:
+        src = StubSource("first", {"title": "Same", "artist": "New", "genre": None})
+        order = {f: ("first",) for f in ("title", "artist", "genre", "label")}
+        result = _merge(_ctx(title="Same", artist="Old", label="Mine"), order, src)
+        assert result.supplied == {"title", "artist"}
+
 
 # ---------------------------------------------------------------------------
 # Default table

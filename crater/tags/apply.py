@@ -1,4 +1,10 @@
-"""Apply an approved diff CSV to the DB (and file tags when the file needs updating)."""
+"""Apply an approved diff CSV to the DB (and file tags when the file needs updating).
+
+The removals listed on a track are performed first, each only when the file
+still holds that name with that text; one the file no longer holds is drift.
+Each performed removal is logged as `removed:<name>` with source `cleanup`,
+even when the tag write that follows fails.
+"""
 
 import sqlite3
 import time
@@ -8,8 +14,8 @@ from crater.db.repo import BatchRepo, ChangeRepo, TrackRepo
 from crater.tags.art import _EXT, ArtBlob, embed_art, read_art, sniff_mime
 from crater.tags.diff import read_diff_csv
 from crater.tags.errors import TagIOError
-from crater.tags.io import read_tags, write_tags
-from crater.tags.models import ApplyResult, TrackDiff
+from crater.tags.io import read_tags, remove_tags, write_tags
+from crater.tags.models import REMOVED_PREFIX, ApplyResult, Removal, TrackDiff
 from crater.tags.values import apply_changes_to_tags, current_str, to_db_value
 
 
@@ -120,19 +126,39 @@ def _apply_track(
 
     art_blob = None if d.art is None else _plan_art(d, force=force, result=result)
 
-    if not updates and art_blob is None:
+    performed: list[Removal] = list(d.removals)
+    if d.removals:
+        try:
+            missing = remove_tags(d.path, d.removals, dry_run=dry_run)
+        except TagIOError as exc:
+            result.errors.append(f"{d.path}: {exc}")
+            return
+        for r in missing:
+            performed.remove(r)
+            result.skipped_drift.append((d.track_id, REMOVED_PREFIX + r.name))
+
+    if not updates and art_blob is None and not performed:
         return
 
     if dry_run:
-        result.applied += len(updates) + (1 if art_blob is not None else 0)
+        result.applied += (
+            len(updates) + len(performed) + (1 if art_blob is not None else 0)
+        )
         return
 
-    if needs_file_write:
+    # The tags read before the removals: a value that lived only under a
+    # removed name now reads as missing, so write_tags puts it under the
+    # written name.
+    if needs_file_write or performed:
         updated_tags = apply_changes_to_tags(current_tags, updates)
         try:
             write_tags(d.path, updated_tags)
         except TagIOError as exc:
             result.errors.append(f"{d.path}: file write failed: {exc}")
+            # The removals are already saved; their rows keep them revertible.
+            _log_removals(conn, d.track_id, performed, batch_id)
+            conn.commit()
+            result.applied += len(performed)
             return
 
     if art_blob is not None:
@@ -148,6 +174,17 @@ def _apply_track(
         change_repo.insert_row(
             d.track_id, field_name, before_val, after_val, "csv-apply", batch_id
         )
+    _log_removals(conn, d.track_id, performed, batch_id)
 
     conn.commit()
-    result.applied += len(history)
+    result.applied += len(history) + len(performed)
+
+
+def _log_removals(
+    conn: sqlite3.Connection, track_id: int, performed: list[Removal], batch_id: int
+) -> None:
+    change_repo = ChangeRepo(conn)
+    for r in performed:
+        change_repo.insert_row(
+            track_id, REMOVED_PREFIX + r.name, r.text, None, "cleanup", batch_id
+        )

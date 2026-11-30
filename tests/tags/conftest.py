@@ -7,8 +7,10 @@ follow start from a genuine batch + change history.
 import itertools
 import sqlite3
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
+import mutagen
 import mutagen.id3
 import mutagen.mp3
 import pytest
@@ -16,7 +18,13 @@ import pytest
 from crater.db.repo import TrackRepo
 from crater.tags.api import apply_diff, generate_diff, write_diff_csv
 from crater.tags.io import read_tags
-from crater.tags.models import TAGGABLE_FIELDS, ApplyResult, ArtChange, TrackDiff
+from crater.tags.models import (
+    TAGGABLE_FIELDS,
+    ApplyResult,
+    ArtChange,
+    Removal,
+    TrackDiff,
+)
 from crater.tags.values import current_str
 
 # Never decoded — embedding and sniffing only ever look at the magic bytes.
@@ -80,29 +88,103 @@ def staged_art(tmp_path: Path) -> Path:
     return path
 
 
-@pytest.fixture()
-def apply_change(
-    db: sqlite3.Connection, flac_with_tags: Path, track_id: int, tmp_path: Path
+def _applier(
+    db: sqlite3.Connection, path: Path, track_id: int, tmp_path: Path
 ) -> Callable[..., ApplyResult]:
-    """Apply a CSV diff over the fixture track's current file state."""
     counter = itertools.count()
 
     def _apply(
-        art: ArtChange | None = None, **after_overrides: str | None
+        art: ArtChange | None = None,
+        removals: list[Removal] | None = None,
+        **after_overrides: str | None,
     ) -> ApplyResult:
-        tags = read_tags(flac_with_tags)
+        tags = read_tags(path)
         before = {f: current_str(tags, f) for f in TAGGABLE_FIELDS}
         diff = TrackDiff(
             track_id=track_id,
-            path=flac_with_tags.resolve(),
+            path=path.resolve(),
             decision="accept",
             confidence="high",
             before=before,
             after=before | after_overrides,
             art=art,
+            removals=removals or [],
         )
         csv = tmp_path / f"diff-{next(counter)}.csv"
         write_diff_csv([diff], csv)
         return apply_diff(db, csv)
 
     return _apply
+
+
+@pytest.fixture()
+def apply_change(
+    db: sqlite3.Connection, flac_with_tags: Path, track_id: int, tmp_path: Path
+) -> Callable[..., ApplyResult]:
+    """Apply a CSV diff over the fixture track's current file state."""
+    return _applier(db, flac_with_tags, track_id, tmp_path)
+
+
+def raw_values(path: Path, name: str) -> list[str] | None:
+    """The texts the file stores under `name`, read with mutagen alone."""
+    tags = mutagen.File(path).tags
+    assert tags is not None
+    if name not in tags:
+        return None
+    value = tags[name]
+    return list(value.text) if path.suffix == ".mp3" else list(value)
+
+
+def set_raw_values(path: Path, name: str, values: list[str]) -> None:
+    """Store `values` under `name`, replacing what was there."""
+    audio = mutagen.File(path)
+    if audio.tags is None:
+        audio.add_tags()
+    if path.suffix == ".mp3":
+        audio.tags.add(
+            mutagen.id3.TXXX(encoding=3, desc=name.removeprefix("TXXX:"), text=values)
+        )
+    else:
+        audio.tags[name] = values
+    audio.save()
+
+
+@dataclass(frozen=True)
+class Labelled:
+    """A registered track whose label is held only under an old name."""
+
+    path: Path
+    track_id: int
+    old: Removal  # the label's old name and text
+    written: str  # the label's written name
+    apply: Callable[..., ApplyResult]
+
+
+@pytest.fixture(params=["flac", "mp3"])
+def labelled(
+    request: pytest.FixtureRequest,
+    db: sqlite3.Connection,
+    flac_with_tags: Path,
+    mp3_with_tags: Path,
+    tmp_path: Path,
+) -> Labelled:
+    if request.param == "flac":
+        path, old, written = (
+            flac_with_tags,
+            Removal("organization", "Test Label"),
+            "label",
+        )
+    else:
+        path, old, written = (
+            mp3_with_tags,
+            Removal("TXXX:DISCOGS_LABEL", "Test Label"),
+            "TPUB",
+        )
+        set_raw_values(path, old.name, [old.text])
+    generate_diff(db, [path])
+    row = TrackRepo(db).get_by_path(path.resolve())
+    assert row is not None
+    track_id = int(row["id"])
+    return Labelled(
+        path, track_id, old, written, _applier(db, path, track_id, tmp_path)
+    )

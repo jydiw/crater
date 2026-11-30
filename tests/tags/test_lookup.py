@@ -8,6 +8,8 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
+import mutagen.id3
+import mutagen.mp3
 import pytest
 
 from crater.db.repo import SourceCacheRepo, TrackRepo
@@ -23,8 +25,9 @@ from crater.tags.lookup import (
     lookup_track,
 )
 from crater.tags.merge import TrackContext
-from crater.tags.models import TAGGABLE_FIELDS, ArtChange
+from crater.tags.models import TAGGABLE_FIELDS, ArtChange, Removal
 from tests.conftest import _write_silent_flac
+from tests.tags.conftest import _write_silent_mp3
 from tests.tags.test_enrich import FakeFetch
 
 STAGED_PNG = b"\x89PNG\r\n\x1a\n" + b"staged" * 4
@@ -1074,7 +1077,7 @@ class TestEarliestReleaseInTheDiff:
                 "artist": "Test Artist",
                 "album": "Test Album",
                 "date": "1996-09-23",
-                "organization": "Test Label",
+                "label": "Test Label",
                 "musicbrainz_trackid": "rec-abc",
                 "musicbrainz_albumid": "rel-test",
                 "musicbrainz_earliestid": "rel-test",
@@ -1870,3 +1873,118 @@ class TestUnidentified:
         assert diff.after["album"] == "Test Album"
         assert diff.after["release_mbid"] is None
         assert "release: no official release" in diff.notes
+
+
+# ---------------------------------------------------------------------------
+# Old copies of a field become removals
+# ---------------------------------------------------------------------------
+
+
+class TestOldCopiesInTheDiff:
+    def test_label_and_catalog_number_copies_are_proposed_as_removals(
+        self, db: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        path = _write_silent_flac(
+            tmp_path / "old.flac",
+            tags={
+                "title": "Test Track",
+                "artist": "Test Artist",
+                "organization": "Old Label",
+                "catalogid": "OLD-001",
+                "labelno": "OLD-002",
+            },
+        )
+        row = _register(db, path)
+        client = StubClient(matches=[AcoustIdMatch(0.95, "rec-abc")])
+
+        diff = lookup_track(db, client, row, lookup_cfg=_cfg())
+
+        assert diff is not None
+        assert diff.after["label"] == "MB Label"
+        assert diff.after["catalog_number"] == "MB-1"
+        assert diff.removals == [
+            Removal("organization", "Old Label"),
+            Removal("catalogid", "OLD-001"),
+            Removal("labelno", "OLD-002"),
+        ]
+        assert "label: old copy under organization" in diff.notes
+        assert "catalog_number: old copy under catalogid, labelno" in diff.notes
+
+    def test_an_album_artist_copy_is_proposed_when_a_source_supplies_one(
+        self, db: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        path = _write_silent_mp3(
+            tmp_path / "old.mp3", tags={"title": "Test Track", "artist": "Test Artist"}
+        )
+        audio = mutagen.mp3.MP3(path)
+        assert audio.tags is not None
+        audio.tags.add(
+            mutagen.id3.TXXX(encoding=3, desc="ALBUM ARTIST", text=["Old Artist"])
+        )
+        audio.save()
+        row = _register(db, path)
+        client = StubClient(matches=[AcoustIdMatch(0.95, "rec-abc")])
+        sources = LookupConfig().field_sources | {"album_artist": ("deezer",)}
+        deezer = StubSource("deezer", {"album_artist": "New Album Artist"})
+
+        diff = lookup_track(
+            db,
+            client,
+            row,
+            lookup_cfg=_cfg(field_sources=sources),
+            enrichers={"deezer": deezer},
+        )
+
+        assert diff is not None
+        assert diff.after["album_artist"] == "New Album Artist"
+        assert diff.removals == [Removal("TXXX:ALBUM ARTIST", "Old Artist")]
+        assert "album_artist: old copy under TXXX:ALBUM ARTIST" in diff.notes
+
+    def test_a_copy_equal_to_the_proposed_value_is_still_removed(
+        self, db: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        path = _write_silent_flac(
+            tmp_path / "moved.flac",
+            tags={
+                "title": "Test Track",
+                "artist": "Test Artist",
+                "album": "Test Album",
+                "date": "1996-09-23",
+                "organization": "Test Label",
+                "musicbrainz_trackid": "rec-abc",
+                "musicbrainz_albumid": "rel-test",
+                "musicbrainz_earliestid": "rel-test",
+            },
+        )
+        official = _release("rel-test", "Test Album", "1996-09-23", label="Test Label")
+        client = StubClient(
+            matches=[AcoustIdMatch(0.95, "rec-abc")],
+            recording=_already_tagged_recording(official),
+        )
+
+        [diff] = generate_diff(db, [path], client=client)
+
+        assert diff.changed_fields() == []
+        assert diff.removals == [Removal("organization", "Test Label")]
+
+    def test_no_source_for_the_field_means_no_removal(
+        self, db: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        path = _write_silent_flac(
+            tmp_path / "kept.flac",
+            tags={
+                "title": "Test Track",
+                "artist": "Test Artist",
+                "organization": "Old Label",
+                "ensemble": "Old Artist",
+            },
+        )
+        row = _register(db, path)
+        client = StubClient(matches=[AcoustIdMatch(0.95, "rec-abc")])
+        sources = LookupConfig().field_sources | {"label": ()}
+
+        diff = lookup_track(db, client, row, lookup_cfg=_cfg(field_sources=sources))
+
+        assert diff is not None
+        assert diff.removals == []
+        assert "old copy" not in diff.notes

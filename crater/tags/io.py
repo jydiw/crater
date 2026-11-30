@@ -8,7 +8,7 @@ import mutagen.id3
 import mutagen.mp3
 
 from crater.tags.errors import TagIOError
-from crater.tags.models import TrackTags
+from crater.tags.models import Removal, TrackTags
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -49,7 +49,9 @@ def _parse_number(s: str | None) -> int | None:
 
 
 # Field -> (tag name crater writes, other names for the same field).
-# "date" stands for release_year/month/day together. Row order is write order.
+# The other names are read, in order, when the written name is absent or empty;
+# crater never writes them. "date" stands for release_year/month/day together.
+# Row order is write order.
 _TagTable = dict[str, tuple[str, tuple[str, ...]]]
 
 _ID3_NAMES: _TagTable = {
@@ -57,12 +59,15 @@ _ID3_NAMES: _TagTable = {
     "artist": ("TPE1", ()),
     "remixer": ("TPE4", ()),
     "album": ("TALB", ()),
-    "album_artist": ("TPE2", ()),
+    "album_artist": ("TPE2", ("TXXX:ALBUM ARTIST",)),
     "track_no": ("TRCK", ()),
     "disc_no": ("TPOS", ()),
     "genre": ("TCON", ()),
-    "label": ("TPUB", ()),
-    "catalog_number": ("TXXX:CATALOGNUMBER", ()),
+    "label": ("TPUB", ("TXXX:DISCOGS_LABEL",)),
+    "catalog_number": (
+        "TXXX:CATALOGNUMBER",
+        ("TXXX:CATALOGUENUMBER", "TXXX:DISCOGS_CATALOG"),
+    ),
     "key": ("TKEY", ()),
     "date": ("TDRC", ()),
     "bpm": ("TBPM", ()),
@@ -76,12 +81,12 @@ _VORBIS_NAMES: _TagTable = {
     "artist": ("artist", ()),
     "remixer": ("remixer", ()),
     "album": ("album", ()),
-    "album_artist": ("albumartist", ()),
+    "album_artist": ("albumartist", ("album artist", "ensemble")),
     "track_no": ("tracknumber", ()),
     "disc_no": ("discnumber", ()),
     "genre": ("genre", ()),
-    "label": ("organization", ()),
-    "catalog_number": ("catalognumber", ()),
+    "label": ("label", ("organization", "publisher")),
+    "catalog_number": ("catalognumber", ("catalogid", "labelno")),
     "key": ("initialkey", ()),
     "date": ("date", ()),
     "bpm": ("bpm", ()),
@@ -207,7 +212,10 @@ def _id3_values(tags: mutagen.id3.ID3) -> dict[str, str | None]:
             val = str(frame)
         return val.strip() or None
 
-    return {f: read(name) for f, (name, _) in _ID3_NAMES.items()}
+    return {
+        f: next((v for n in (name, *others) if (v := read(n))), None)
+        for f, (name, others) in _ID3_NAMES.items()
+    }
 
 
 def _read_flac(path: Path) -> TrackTags:
@@ -228,7 +236,10 @@ def _vorbis_values(tags: mutagen.flac.VCFLACDict | None) -> dict[str, str | None
             return None
         return vals[0].strip() or None
 
-    return {f: read(name) for f, (name, _) in _VORBIS_NAMES.items()}
+    return {
+        f: next((v for n in (name, *others) if (v := read(n))), None)
+        for f, (name, others) in _VORBIS_NAMES.items()
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -242,6 +253,8 @@ def write_tags(path: Path, tags: TrackTags) -> None:
     apply and revert write a whole TrackTags back after changing a few fields;
     a tag that reads the same as before is left as it is in the file, extra
     values and "/total" included, so crater does not erase what it ignores.
+    A value is written under the written name only; copies under a field's
+    other names stay until `remove_tags` takes them out.
     """
     fmt = detect_format(path)
     if fmt == "mp3":
@@ -307,3 +320,103 @@ def _write_flac(path: Path, tags: TrackTags) -> None:
             del vc[name]
 
     audio.save()
+
+
+# ---------------------------------------------------------------------------
+# Removals: single tag values, by name and exact text
+# ---------------------------------------------------------------------------
+
+
+def _open(path: Path) -> mutagen.mp3.MP3 | mutagen.flac.FLAC:
+    fmt = detect_format(path)
+    try:
+        return mutagen.mp3.MP3(path) if fmt == "mp3" else mutagen.flac.FLAC(path)
+    except Exception as exc:
+        raise TagIOError(f"could not open {path}: {exc}") from exc
+
+
+def _texts(audio: mutagen.mp3.MP3 | mutagen.flac.FLAC, name: str) -> list[str]:
+    if audio.tags is None:
+        return []
+    if isinstance(audio, mutagen.mp3.MP3):
+        # UFID, APIC and the like carry no text: they hold nothing to remove.
+        return list(getattr(audio.tags.get(name), "text", []))
+    return list(audio.tags.get(name) or [])
+
+
+def _set_texts(
+    audio: mutagen.mp3.MP3 | mutagen.flac.FLAC, name: str, texts: list[str]
+) -> None:
+    if audio.tags is None:
+        audio.add_tags()
+    tags = audio.tags
+    assert tags is not None
+    if not texts:
+        if name in tags:
+            del tags[name]
+    elif isinstance(audio, mutagen.mp3.MP3):
+        frame = _id3_frame(name, texts[0])
+        frame.text = texts
+        tags[name] = frame
+    else:
+        tags[name] = texts
+
+
+def old_copies(path: Path) -> dict[str, list[Removal]]:
+    """Per field, every non-empty value the file holds under the field's other
+    names, one Removal per value, text exactly as stored."""
+    audio = _open(path)
+    table = _ID3_NAMES if isinstance(audio, mutagen.mp3.MP3) else _VORBIS_NAMES
+    copies: dict[str, list[Removal]] = {}
+    for f, (_, others) in table.items():
+        found = [
+            Removal(name, text)
+            for name in others
+            for text in _texts(audio, name)
+            if text.strip()
+        ]
+        if found:
+            copies[f] = found
+    return copies
+
+
+def remove_tags(
+    path: Path, removals: list[Removal], *, dry_run: bool = False
+) -> list[Removal]:
+    """Take each removal's value out of the file, leaving any other values under
+    the same name. Returns the removals the file did not hold; those are left
+    undone. A dry run checks the same way and saves nothing."""
+    audio = _open(path)
+    missing: list[Removal] = []
+    for r in removals:
+        texts = _texts(audio, r.name)
+        if r.text not in texts:
+            missing.append(r)
+            continue
+        texts.remove(r.text)
+        _set_texts(audio, r.name, texts)
+    if not dry_run and len(missing) < len(removals):
+        audio.save()
+    return missing
+
+
+def restore_tags(
+    path: Path, removals: list[Removal], *, dry_run: bool = False
+) -> list[Removal]:
+    """Write each removal's value back under its name, after any values already
+    there. Returns the removals the file already held; those are left as they
+    are. Each value the file held on opening accounts for one removal at most,
+    so a text removed twice comes back twice. A dry run checks the same way
+    and saves nothing."""
+    audio = _open(path)
+    stored = {r.name: _texts(audio, r.name) for r in removals}
+    held: list[Removal] = []
+    for r in removals:
+        if r.text in stored[r.name]:
+            stored[r.name].remove(r.text)
+            held.append(r)
+            continue
+        _set_texts(audio, r.name, [*_texts(audio, r.name), r.text])
+    if not dry_run and len(held) < len(removals):
+        audio.save()
+    return held

@@ -4,16 +4,17 @@ import csv
 import sqlite3
 from pathlib import Path
 
+import mutagen.flac
 import pytest
 
 from crater.db.repo import ChangeRepo, TrackRepo
 from crater.tags.api import apply_diff, generate_diff, read_diff_csv, write_diff_csv
 from crater.tags.io import read_tags
 from crater.tags.lookup import AcoustIdMatch
-from crater.tags.models import TAGGABLE_FIELDS, ArtChange, TrackDiff
+from crater.tags.models import TAGGABLE_FIELDS, ArtChange, Removal, TrackDiff
 from crater.tags.values import current_str
 from tests.conftest import _write_silent_flac
-from tests.tags.test_lookup import StubClient
+from tests.tags.test_lookup import StubClient, _already_tagged_recording, _release
 
 
 # ---------------------------------------------------------------------------
@@ -285,6 +286,7 @@ class TestCsvReleaseFields:
             "recording_mbid",
             "release_mbid",
             "earliest_mbid",
+            "removals",
             "album_art",
         ]
 
@@ -463,3 +465,140 @@ class TestNoOfficialReleaseRow:
         assert result.errors == []
         assert path.read_bytes() == file_bytes
         assert ChangeRepo(db).get_by_track(loaded.track_id) == []
+
+
+# ---------------------------------------------------------------------------
+# Removals column
+# ---------------------------------------------------------------------------
+
+_REMOVALS = [
+    Removal("organization", "Old Label"),
+    Removal("catalogid", "OLD-001"),
+]
+
+
+def _with_removals(path: Path) -> TrackDiff:
+    diff = _make_diff(1, path, label="New Label")
+    diff.removals = list(_REMOVALS)
+    diff.sources = {"label": "musicbrainz"}
+    return diff
+
+
+class TestCsvRemovals:
+    def test_the_after_row_lists_one_removal_per_line(
+        self, tmp_path: Path, flac_with_tags: Path
+    ) -> None:
+        out = tmp_path / "diff.csv"
+        write_diff_csv([_with_removals(flac_with_tags)], out)
+
+        with out.open(newline="") as f:
+            reader = csv.DictReader(f)
+            rows = list(reader)
+        assert reader.fieldnames is not None
+        assert reader.fieldnames[-2:] == ["removals", "album_art"]
+        assert [r["row_kind"] for r in rows] == ["before", "after", "source"]
+        assert rows[0]["removals"] == ""
+        assert rows[1]["removals"] == "organization = Old Label\ncatalogid = OLD-001"
+        assert rows[2]["removals"] == ""
+
+    def test_removals_survive_the_round_trip(
+        self, tmp_path: Path, flac_with_tags: Path
+    ) -> None:
+        out = tmp_path / "diff.csv"
+        write_diff_csv([_with_removals(flac_with_tags)], out)
+
+        [loaded] = read_diff_csv(out)
+        assert loaded.removals == _REMOVALS
+
+    def test_a_deleted_line_is_not_read_back(
+        self, tmp_path: Path, flac_with_tags: Path
+    ) -> None:
+        out = tmp_path / "diff.csv"
+        write_diff_csv([_with_removals(flac_with_tags)], out)
+        with out.open(newline="") as f:
+            reader = csv.DictReader(f)
+            fieldnames = reader.fieldnames
+            rows = list(reader)
+        assert fieldnames is not None
+        rows[1]["removals"] = (
+            "\ncatalogid = OLD-001\nno separator here\nlabelno = A = B"
+        )
+        with out.open("w", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=fieldnames)
+            writer.writeheader()
+            writer.writerows(rows)
+
+        [loaded] = read_diff_csv(out)
+        assert loaded.removals == [
+            Removal("catalogid", "OLD-001"),
+            Removal("labelno", "A = B"),
+        ]
+
+    def test_a_csv_without_the_column_reads_as_no_removals_and_applies(
+        self, db: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        path = _write_silent_flac(
+            tmp_path / "older.flac",
+            tags={"title": "Old Title", "organization": "Old Label"},
+        )
+        generate_diff(db, [path])
+        row = TrackRepo(db).get_by_path(path.resolve())
+        assert row is not None
+        tags = read_tags(path)
+        before = {f: current_str(tags, f) for f in TAGGABLE_FIELDS}
+        diff = TrackDiff(
+            track_id=row["id"],
+            path=path.resolve(),
+            decision="accept",
+            confidence="high",
+            before=before,
+            after=before | {"title": "New Title"},
+            removals=[Removal("organization", "Old Label")],
+        )
+        out = tmp_path / "diff.csv"
+        write_diff_csv([diff], out)
+        with out.open(newline="") as f:
+            rows = list(csv.DictReader(f))
+        older = [c for c in rows[0] if c != "removals"]
+        with out.open("w", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=older, extrasaction="ignore")
+            writer.writeheader()
+            writer.writerows(rows)
+
+        [loaded] = read_diff_csv(out)
+        result = apply_diff(db, out)
+
+        assert loaded.removals == []
+        assert result.errors == []
+        assert result.applied == 1
+        assert read_tags(path).title == "New Title"
+        vc = mutagen.flac.FLAC(path).tags
+        assert vc is not None
+        assert vc["organization"] == ["Old Label"]
+
+    def test_the_progress_line_counts_removals(
+        self, db: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        path = _write_silent_flac(
+            tmp_path / "moved.flac",
+            tags={
+                "title": "Test Track",
+                "artist": "Test Artist",
+                "album": "Test Album",
+                "date": "1996-09-23",
+                "organization": "Test Label",
+                "musicbrainz_trackid": "rec-abc",
+                "musicbrainz_albumid": "rel-test",
+                "musicbrainz_earliestid": "rel-test",
+            },
+        )
+        official = _release("rel-test", "Test Album", "1996-09-23", label="Test Label")
+        client = StubClient(
+            matches=[AcoustIdMatch(0.95, "rec-abc")],
+            recording=_already_tagged_recording(official),
+        )
+        lines: list[str] = []
+
+        generate_diff(db, [path], client=client, progress=lines.append)
+
+        assert lines == ["[1/1] Test Artist — Test Track … 1 change(s)"]

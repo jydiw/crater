@@ -61,6 +61,18 @@ class ArtChange:
     source: str = "coverartarchive"
 
 
+@dataclass(frozen=True)
+class Removal:
+    """One tag value to take out of a file: the tag name as the file has it and
+    that value's text exactly as stored, so apply can check it is still there."""
+    name: str
+    text: str
+
+
+# Prefixes the tag name in the field of a change row that records a removed tag.
+REMOVED_PREFIX = "removed:"
+
+
 @dataclass
 class TrackDiff:
     """One track's proposed tag changes. CSV rendering is two rows (before/after)."""
@@ -73,6 +85,7 @@ class TrackDiff:
     notes: str = ""
     sources: dict[str, str] = field(default_factory=dict)
     art: ArtChange | None = None
+    removals: list[Removal] = field(default_factory=list)
 
     def changed_fields(self) -> list[tuple[str, str | None, str | None]]:
         return [

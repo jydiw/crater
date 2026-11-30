@@ -1,7 +1,8 @@
 """Generate tag diffs and read/write the review CSV.
 
 CSV format: two rows per track (row_kind=before/after), one column per
-taggable field. Per-track decision/confidence/notes on the "after" row.
+taggable field. Per-track decision/confidence/notes on the "after" row, and
+its removals: one `name = text` per line; deleting a line rejects it.
 
 Semantics:
   before = current file state (what's already in your file)
@@ -22,7 +23,13 @@ from crater.tags.enrich import MbGenreFetcher
 from crater.tags.io import detect_format, read_tags
 from crater.tags.lookup import LookupConfig, MbClient, lookup_track
 from crater.tags.merge import MetadataSource
-from crater.tags.models import TAGGABLE_FIELDS, ArtChange, TrackDiff, TrackTags
+from crater.tags.models import (
+    TAGGABLE_FIELDS,
+    ArtChange,
+    Removal,
+    TrackDiff,
+    TrackTags,
+)
 from crater.tags.values import current_str
 
 _META_FIELDS: tuple[str, ...] = (
@@ -34,7 +41,9 @@ _META_FIELDS: tuple[str, ...] = (
     "notes",
 )
 # album_art stays last so older CSVs (no such column) still read cleanly
-_CSV_FIELDS: tuple[str, ...] = _META_FIELDS + TAGGABLE_FIELDS + ("album_art",)
+_CSV_FIELDS: tuple[str, ...] = (
+    _META_FIELDS + TAGGABLE_FIELDS + ("removals", "album_art")
+)
 
 
 def _tags_to_dict(tags: TrackTags) -> dict[str, str | None]:
@@ -113,7 +122,7 @@ def generate_diff(
             if diff is None:
                 progress(f"[{i}/{total}] {label} … skipped")
             else:
-                n = len(diff.changed_fields())
+                n = len(diff.changed_fields()) + len(diff.removals)
                 progress(f"[{i}/{total}] {label} … {n} change(s)")
         # lookup_track already drops a Track with nothing to report.
         if diff is not None:
@@ -155,8 +164,22 @@ def _row_dict(d: TrackDiff, kind: str) -> dict[str, object]:
     }
     for f in TAGGABLE_FIELDS:
         row[f] = values.get(f) or ""
+    row["removals"] = (
+        "\n".join(f"{r.name} = {r.text}" for r in d.removals) if kind == "after" else ""
+    )
     row["album_art"] = _art_cell(d, kind)
     return row
+
+
+def _parse_removals(cell: str) -> list[Removal]:
+    """Lines without " = " are ignored: a blank or half-deleted line rejects
+    that removal rather than failing the whole CSV."""
+    removals: list[Removal] = []
+    for line in cell.splitlines():
+        name, sep, text = line.partition(" = ")
+        if sep:
+            removals.append(Removal(name, text))
+    return removals
 
 
 def _source_row_dict(d: TrackDiff) -> dict[str, object]:
@@ -217,6 +240,7 @@ def read_diff_csv(path: Path) -> list[TrackDiff]:
                 after=after,
                 notes=after_rec.get("notes", ""),
                 art=art,
+                removals=_parse_removals(after_rec.get("removals") or ""),
             )
         )
 

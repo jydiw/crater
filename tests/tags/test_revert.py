@@ -16,9 +16,17 @@ import pytest
 from crater.db.repo import BatchRepo, ChangeRepo, TrackRepo
 from crater.tags.api import apply_diff, generate_diff, revert_batch, write_diff_csv
 from crater.tags.art import ArtBlob, embed_art, read_art
-from crater.tags.errors import CraterError
+from crater.tags.errors import CraterError, TagIOError
 from crater.tags.io import read_tags
-from crater.tags.models import TAGGABLE_FIELDS, ApplyResult, ArtChange, TrackDiff
+from crater.tags.models import (
+    TAGGABLE_FIELDS,
+    ApplyResult,
+    ArtChange,
+    Removal,
+    TrackDiff,
+    TrackTags,
+)
+from tests.tags.conftest import Labelled, raw_values, set_raw_values
 
 EXISTING_JPEG = b"\xff\xd8\xff" + b"the file's own cover" * 2
 FOREIGN_PNG = b"\x89PNG\r\n\x1a\n" + b"someone else's cover" * 2
@@ -434,3 +442,169 @@ class TestRevertDryRun:
         result = revert_batch(db, applied.batch_id, dry_run=True)
 
         assert result.skipped_drift == [(track_id, "title")]
+
+
+# ---------------------------------------------------------------------------
+# Removals
+# ---------------------------------------------------------------------------
+
+# flac_with_tags holds its label only under the old name "organization".
+_OLD_LABEL = Removal("organization", "Test Label")
+
+
+def _vorbis(path: Path) -> mutagen.flac.VCFLACDict:
+    tags = mutagen.flac.FLAC(path).tags
+    assert tags is not None
+    return tags
+
+
+class TestRevertRemovals:
+    def test_writes_the_name_and_text_back(
+        self,
+        db: sqlite3.Connection,
+        flac_with_tags: Path,
+        track_id: int,
+        apply_change: Callable[..., ApplyResult],
+    ) -> None:
+        applied = apply_change(removals=[_OLD_LABEL])
+
+        result = revert_batch(db, applied.batch_id)
+
+        vc = _vorbis(flac_with_tags)
+        assert result.errors == []
+        assert result.skipped_drift == []
+        assert result.reverted == 1
+        assert vc["organization"] == ["Test Label"]
+        # The copy apply wrote under the written name stays; it reads the same.
+        assert vc["label"] == ["Test Label"]
+        assert read_tags(flac_with_tags).label == "Test Label"
+        rows = ChangeRepo(db).get_by_batch(result.batch_id)
+        assert [
+            (c["field"], c["old_value"], c["new_value"], c["source"]) for c in rows
+        ] == [("removed:organization", None, "Test Label", "revert")]
+
+    def test_a_field_change_and_its_removal_revert_together(
+        self,
+        db: sqlite3.Connection,
+        flac_with_tags: Path,
+        apply_change: Callable[..., ApplyResult],
+    ) -> None:
+        applied = apply_change(removals=[_OLD_LABEL], label="New Label")
+        assert _vorbis(flac_with_tags)["label"] == ["New Label"]
+
+        result = revert_batch(db, applied.batch_id)
+
+        vc = _vorbis(flac_with_tags)
+        assert result.reverted == 2
+        assert vc["organization"] == ["Test Label"]
+        assert vc["label"] == ["Test Label"]
+
+    @pytest.mark.parametrize("force", [False, True])
+    def test_a_file_that_holds_the_text_again_is_drift(
+        self,
+        db: sqlite3.Connection,
+        labelled: Labelled,
+        force: bool,
+    ) -> None:
+        old = labelled.old
+        applied = labelled.apply(removals=[old])
+        set_raw_values(labelled.path, old.name, ["Test Label"])
+
+        result = revert_batch(db, applied.batch_id, force=force)
+
+        assert result.skipped_drift == [(labelled.track_id, f"removed:{old.name}")]
+        assert result.reverted == 0
+        assert raw_values(labelled.path, old.name) == ["Test Label"]
+
+    def test_several_values_under_one_key_come_back(
+        self,
+        db: sqlite3.Connection,
+        labelled: Labelled,
+    ) -> None:
+        old = labelled.old
+        set_raw_values(labelled.path, old.name, ["Test Label", "Second Label"])
+        applied = labelled.apply(
+            removals=[old, Removal(old.name, "Second Label")]
+        )
+        assert raw_values(labelled.path, old.name) is None
+        removed = [
+            (c["field"], c["old_value"])
+            for c in ChangeRepo(db).get_by_batch(applied.batch_id)
+        ]
+        assert sorted(removed) == [
+            (f"removed:{old.name}", "Second Label"),
+            (f"removed:{old.name}", "Test Label"),
+        ]
+
+        result = revert_batch(db, applied.batch_id)
+
+        assert result.reverted == 2
+        assert sorted(raw_values(labelled.path, old.name) or []) == [
+            "Second Label",
+            "Test Label",
+        ]
+
+    def test_dry_run_writes_nothing_back(
+        self,
+        db: sqlite3.Connection,
+        labelled: Labelled,
+    ) -> None:
+        applied = labelled.apply(removals=[labelled.old])
+        file_bytes = labelled.path.read_bytes()
+
+        result = revert_batch(db, applied.batch_id, dry_run=True)
+
+        assert result.reverted == 1
+        assert labelled.path.read_bytes() == file_bytes
+        assert len(ChangeRepo(db).get_by_track(labelled.track_id)) == 1
+
+    def test_a_different_text_under_the_name_is_not_drift(
+        self,
+        db: sqlite3.Connection,
+        labelled: Labelled,
+    ) -> None:
+        old = labelled.old
+        applied = labelled.apply(removals=[old])
+        set_raw_values(labelled.path, old.name, ["Other Label"])
+
+        result = revert_batch(db, applied.batch_id)
+
+        assert result.skipped_drift == []
+        assert result.reverted == 1
+        assert raw_values(labelled.path, old.name) == ["Other Label", "Test Label"]
+
+    def test_restores_are_logged_when_the_write_that_follows_fails(
+        self,
+        db: sqlite3.Connection,
+        flac_with_tags: Path,
+        track_id: int,
+        apply_change: Callable[..., ApplyResult],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        applied = apply_change(removals=[_OLD_LABEL], title="New Title")
+
+        def _fail(path: Path, tags: TrackTags) -> None:
+            raise TagIOError("disk full")
+
+        monkeypatch.setattr("crater.tags.revert.write_tags", _fail)
+
+        result = revert_batch(db, applied.batch_id)
+
+        assert result.errors == [
+            f"{flac_with_tags.resolve()}: file write failed: disk full"
+        ]
+        assert result.reverted == 1
+        assert _vorbis(flac_with_tags)["organization"] == ["Test Label"]
+        rows = ChangeRepo(db).get_by_batch(result.batch_id)
+        assert [
+            (c["field"], c["old_value"], c["new_value"], c["source"]) for c in rows
+        ] == [("removed:organization", None, "Test Label", "revert")]
+        row = TrackRepo(db).get_by_id(track_id)
+        assert row is not None
+        assert row["title"] == "New Title"
+
+        monkeypatch.undo()
+        again = revert_batch(db, result.batch_id)
+
+        assert again.errors == []
+        assert "organization" not in _vorbis(flac_with_tags)
