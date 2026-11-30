@@ -2,7 +2,13 @@
 
 from crater.tags.models import TrackTags
 
-_INT_FIELDS = {"release_year", "release_month", "release_day", "track_no"}
+_INT_FIELDS = {
+    "release_year",
+    "release_month",
+    "release_day",
+    "track_no",
+    "disc_no",
+}
 _REAL_FIELDS = {"bpm"}
 
 

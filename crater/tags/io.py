@@ -38,8 +38,8 @@ def _format_date(year: int | None, month: int | None, day: int | None) -> str | 
     return f"{year:04d}-{month:02d}-{day:02d}"
 
 
-def _parse_track_no(s: str | None) -> int | None:
-    """Parse TRCK/tracknumber, discarding any "/total" suffix."""
+def _parse_number(s: str | None) -> int | None:
+    """Parse a track or disc number, discarding any "/total" suffix."""
     if not s:
         return None
     try:
@@ -55,10 +55,14 @@ _TagTable = dict[str, tuple[str, tuple[str, ...]]]
 _ID3_NAMES: _TagTable = {
     "title": ("TIT2", ()),
     "artist": ("TPE1", ()),
+    "remixer": ("TPE4", ()),
     "album": ("TALB", ()),
+    "album_artist": ("TPE2", ()),
     "track_no": ("TRCK", ()),
+    "disc_no": ("TPOS", ()),
     "genre": ("TCON", ()),
     "label": ("TPUB", ()),
+    "catalog_number": ("TXXX:CATALOGNUMBER", ()),
     "key": ("TKEY", ()),
     "date": ("TDRC", ()),
     "bpm": ("TBPM", ()),
@@ -70,10 +74,14 @@ _ID3_NAMES: _TagTable = {
 _VORBIS_NAMES: _TagTable = {
     "title": ("title", ()),
     "artist": ("artist", ()),
+    "remixer": ("remixer", ()),
     "album": ("album", ()),
+    "album_artist": ("albumartist", ()),
     "track_no": ("tracknumber", ()),
+    "disc_no": ("discnumber", ()),
     "genre": ("genre", ()),
     "label": ("organization", ()),
+    "catalog_number": ("catalognumber", ()),
     "key": ("initialkey", ()),
     "date": ("date", ()),
     "bpm": ("bpm", ()),
@@ -97,13 +105,17 @@ def _from_tag_values(values: dict[str, str | None]) -> TrackTags:
     return TrackTags(
         title=values["title"],
         artist=values["artist"],
+        remixer=values["remixer"],
         album=values["album"],
+        album_artist=values["album_artist"],
         release_year=year,
         release_month=month,
         release_day=day,
-        track_no=_parse_track_no(values["track_no"]),
+        track_no=_parse_number(values["track_no"]),
+        disc_no=_parse_number(values["disc_no"]),
         genre=values["genre"],
         label=values["label"],
+        catalog_number=values["catalog_number"],
         key=values["key"],
         bpm=bpm,
         recording_mbid=values["recording_mbid"],
@@ -116,10 +128,14 @@ def _to_tag_values(tags: TrackTags) -> dict[str, str | None]:
     return {
         "title": tags.title,
         "artist": tags.artist,
+        "remixer": tags.remixer,
         "album": tags.album,
+        "album_artist": tags.album_artist,
         "track_no": str(tags.track_no) if tags.track_no is not None else None,
+        "disc_no": str(tags.disc_no) if tags.disc_no is not None else None,
         "genre": tags.genre,
         "label": tags.label,
+        "catalog_number": tags.catalog_number,
         "key": tags.key,
         "date": _format_date(tags.release_year, tags.release_month, tags.release_day),
         "bpm": str(int(tags.bpm)) if tags.bpm is not None else None,
@@ -169,10 +185,12 @@ def _read_mp3(path: Path) -> TrackTags:
     except Exception as exc:
         raise TagIOError(f"could not open {path}: {exc}") from exc
 
-    tags = audio.tags
-    if tags is None:
+    if audio.tags is None:
         return TrackTags()
+    return _from_tag_values(_id3_values(audio.tags))
 
+
+def _id3_values(tags: mutagen.id3.ID3) -> dict[str, str | None]:
     def read(name: str) -> str | None:
         frame = tags.get(name)
         if frame is None:
@@ -189,7 +207,7 @@ def _read_mp3(path: Path) -> TrackTags:
             val = str(frame)
         return val.strip() or None
 
-    return _from_tag_values({f: read(name) for f, (name, _) in _ID3_NAMES.items()})
+    return {f: read(name) for f, (name, _) in _ID3_NAMES.items()}
 
 
 def _read_flac(path: Path) -> TrackTags:
@@ -198,8 +216,10 @@ def _read_flac(path: Path) -> TrackTags:
     except Exception as exc:
         raise TagIOError(f"could not open {path}: {exc}") from exc
 
-    tags = audio.tags
+    return _from_tag_values(_vorbis_values(audio.tags))
 
+
+def _vorbis_values(tags: mutagen.flac.VCFLACDict | None) -> dict[str, str | None]:
     def read(name: str) -> str | None:
         if tags is None:
             return None
@@ -208,7 +228,7 @@ def _read_flac(path: Path) -> TrackTags:
             return None
         return vals[0].strip() or None
 
-    return _from_tag_values({f: read(name) for f, (name, _) in _VORBIS_NAMES.items()})
+    return {f: read(name) for f, (name, _) in _VORBIS_NAMES.items()}
 
 
 # ---------------------------------------------------------------------------
@@ -217,6 +237,12 @@ def _read_flac(path: Path) -> TrackTags:
 
 
 def write_tags(path: Path, tags: TrackTags) -> None:
+    """Write `tags` to the file, touching only fields whose value changes.
+
+    apply and revert write a whole TrackTags back after changing a few fields;
+    a tag that reads the same as before is left as it is in the file, extra
+    values and "/total" included, so crater does not erase what it ignores.
+    """
     fmt = detect_format(path)
     if fmt == "mp3":
         _write_mp3(path, tags)
@@ -236,8 +262,11 @@ def _write_mp3(path: Path, tags: TrackTags) -> None:
     assert id3 is not None
 
     values = _to_tag_values(tags)
+    current = _to_tag_values(_from_tag_values(_id3_values(id3)))
     for f, (name, _) in _ID3_NAMES.items():
         val = values[f]
+        if val == current[f]:
+            continue
         if val is not None:
             id3[name] = _id3_frame(name, val)
         elif name in id3:
@@ -267,8 +296,11 @@ def _write_flac(path: Path, tags: TrackTags) -> None:
     assert vc is not None
 
     values = _to_tag_values(tags)
+    current = _to_tag_values(_from_tag_values(_vorbis_values(vc)))
     for f, (name, _) in _VORBIS_NAMES.items():
         val = values[f]
+        if val == current[f]:
+            continue
         if val is not None:
             vc[name] = [val]
         elif name in vc:

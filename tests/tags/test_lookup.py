@@ -699,7 +699,7 @@ class TestPooledRecordings:
 
         row = _register(db, flac_with_tags)
         SourceCacheRepo(db).put(
-            "mb-recording-releases", "rec-2003", _entry("rec-2003", _REL_2003)
+            "mb-recording-rels", "rec-2003", _entry("rec-2003", _REL_2003)
         )
         client = StubClient(
             search_matches=[
@@ -716,6 +716,115 @@ class TestPooledRecordings:
 
 
 # ---------------------------------------------------------------------------
+# Remixer and Catalog number in the diff
+# ---------------------------------------------------------------------------
+
+
+def _credited(entry: dict, *remixers: str) -> dict:
+    return entry | {"relations": [_remixer_rel(name) for name in remixers]}
+
+
+def _pooled_diff(
+    db: sqlite3.Connection, path: Path, recordings: dict[str, dict]
+) -> dict[str, str | None]:
+    """Diff `path` with the first recording matched and the rest pooled."""
+    first, *rest = recordings
+    client = StubClient(
+        search_matches=[_search_match(recording_id=first)]
+        + [_search_match(recording_id=r, duration_s=2.0) for r in rest],
+        recordings=recordings,
+    )
+    [diff] = generate_diff(
+        db, [path], client=client, lookup_cfg=_cfg(fingerprint_enabled=False)
+    )
+    return diff.after
+
+
+class TestRemixerAndCatalogNumberInTheDiff:
+    def test_the_diff_proposes_the_remixer_and_the_catalog_number(
+        self, db: sqlite3.Connection, flac_with_tags: Path
+    ) -> None:
+        client = StubClient(
+            matches=[AcoustIdMatch(0.95, "rec-abc")],
+            recording=_credited(
+                _default_recording(), "First Remixer", "Second Remixer"
+            ),
+        )
+
+        [diff] = generate_diff(db, [flac_with_tags], client=client)
+
+        assert diff.after["remixer"] == "First Remixer, Second Remixer"
+        assert diff.after["catalog_number"] == "MB-1"
+        assert diff.sources["remixer"] == "musicbrainz"
+        assert diff.sources["catalog_number"] == "musicbrainz"
+
+    def test_an_empty_source_order_proposes_no_remixer_or_catalog_number(
+        self, db: sqlite3.Connection, flac_with_tags: Path
+    ) -> None:
+        row = _register(db, flac_with_tags)
+        client = StubClient(
+            matches=[AcoustIdMatch(0.95, "rec-abc")],
+            recording=_credited(_default_recording(), "First Remixer"),
+        )
+        sources = LookupConfig().field_sources | {"remixer": (), "catalog_number": ()}
+
+        diff = lookup_track(db, client, row, lookup_cfg=_cfg(field_sources=sources))
+
+        assert diff is not None
+        assert diff.after["remixer"] is None
+        assert diff.after["catalog_number"] is None
+        assert diff.after["label"] == "MB Label"
+
+    def test_the_carrying_entry_supplies_its_own_remixer(
+        self, db: sqlite3.Connection, flac_with_tags: Path
+    ) -> None:
+        after = _pooled_diff(
+            db,
+            flac_with_tags,
+            {
+                "rec-a": _credited(_entry("rec-a", _REL_2003), "Other Remixer"),
+                "rec-b": _credited(_entry("rec-b", _REL_2002), "Own Remixer"),
+            },
+        )
+
+        assert after["recording_mbid"] == "rec-b"
+        assert after["remixer"] == "Own Remixer"
+
+    def test_a_carrier_without_a_remixer_takes_the_lowest_id_entry_with_one(
+        self, db: sqlite3.Connection, flac_with_tags: Path
+    ) -> None:
+        after = _pooled_diff(
+            db,
+            flac_with_tags,
+            {
+                "rec-a": _entry("rec-a", _REL_2002),
+                "rec-d": _entry("rec-d", _REL_2003),
+                "rec-c": _credited(_entry("rec-c", _REL_2003), "C Remixer"),
+                "rec-b": _credited(_entry("rec-b", _REL_2003), "B Remixer"),
+            },
+        )
+
+        assert after["recording_mbid"] == "rec-a"
+        assert after["remixer"] == "B Remixer"
+
+    def test_the_file_remixer_stays_when_no_pooled_entry_has_one(
+        self, db: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        path = _write_silent_flac(
+            tmp_path / "remix.flac",
+            tags={
+                "title": "Test Track",
+                "artist": "Test Artist",
+                "remixer": "File Remixer",
+            },
+        )
+
+        after = _pooled_diff(db, path, _two_entries())
+
+        assert after["remixer"] == "File Remixer"
+
+
+# ---------------------------------------------------------------------------
 # MB cache
 # ---------------------------------------------------------------------------
 
@@ -727,9 +836,7 @@ class TestMbCache:
         row = _register(db, flac_with_tags)
         TrackRepo(db).update_tags(row["id"], {"recording_mbid": "rec-abc"})
         TrackRepo(db).set_mb_confidence(row["id"], 0.95)
-        SourceCacheRepo(db).put(
-            "mb-recording-releases", "rec-abc", _default_recording()
-        )
+        SourceCacheRepo(db).put("mb-recording-rels", "rec-abc", _default_recording())
         row = TrackRepo(db).get_by_id(row["id"])
 
         client = StubClient()
@@ -742,7 +849,7 @@ class TestMbCache:
         row = _register(db, flac_with_tags)
         client = StubClient(matches=[AcoustIdMatch(0.95, "rec-abc")])
         lookup_track(db, client, row, lookup_cfg=_cfg())
-        cached = SourceCacheRepo(db).get("mb-recording-releases", "rec-abc")
+        cached = SourceCacheRepo(db).get("mb-recording-rels", "rec-abc")
         assert cached is not None
 
 
@@ -1045,7 +1152,9 @@ def _already_tagged_recording(*releases: dict) -> dict:
     }
 
 
-_RECORDING_URL = "https://musicbrainz.org/ws/2/recording/rec-abc?inc=artists&fmt=json"
+_RECORDING_URL = (
+    "https://musicbrainz.org/ws/2/recording/rec-abc?inc=artists+artist-rels&fmt=json"
+)
 
 
 def _releases_url(offset: int) -> str:
@@ -1209,6 +1318,57 @@ class TestRealClientReleaseList:
         assert dead.urls == [_RECORDING_URL] * 4
         assert failed == []
         assert retried.after["album"] == "Sky Falls Down"
+
+
+def _remixer_rel(name: str) -> dict:
+    """One remixer credit as MB's JSON recording lookup returns it."""
+    return {
+        "type": "remixer",
+        "target-type": "artist",
+        "direction": "backward",
+        "target-credit": "",
+        "attributes": [],
+        "artist": {"id": f"art-{name}", "name": name, "sort-name": name},
+    }
+
+
+class TestRealClientRemixer:
+    def test_the_remixer_credit_comes_with_the_recording_request(
+        self, db: sqlite3.Connection, flac_with_tags: Path
+    ) -> None:
+        _register_with_stored_identity(db, flac_with_tags)
+        payloads = _two_page_payloads()
+        payloads[_RECORDING_URL] = _sky_falls_down() | {
+            "relations": [_remixer_rel("Armin van Buuren")]
+        }
+        fetch = FakeFetch(payloads)
+
+        [diff] = generate_diff(db, [flac_with_tags], client=RealMbClient(fetch=fetch))
+
+        assert fetch.urls[0] == (
+            "https://musicbrainz.org/ws/2/recording/rec-abc"
+            "?inc=artists+artist-rels&fmt=json"
+        )
+        assert diff.after["remixer"] == "Armin van Buuren"
+        assert diff.after["catalog_number"] == "ANJCDS002"
+
+    def test_a_recording_cached_before_remixer_credits_is_fetched_again(
+        self, db: sqlite3.Connection, flac_with_tags: Path
+    ) -> None:
+        _register_with_stored_identity(db, flac_with_tags)
+        SourceCacheRepo(db).put(
+            "mb-recording-releases", "rec-abc", _sky_falls_down(_SINGLE_2002)
+        )
+        payloads = _two_page_payloads()
+        payloads[_RECORDING_URL] = _sky_falls_down() | {
+            "relations": [_remixer_rel("Armin van Buuren")]
+        }
+        fetch = FakeFetch(payloads)
+
+        [diff] = generate_diff(db, [flac_with_tags], client=RealMbClient(fetch=fetch))
+
+        assert _RECORDING_URL in fetch.urls
+        assert diff.after["remixer"] == "Armin van Buuren"
 
 
 _SKY_SEARCH_URL = (

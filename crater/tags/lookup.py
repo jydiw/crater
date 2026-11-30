@@ -12,7 +12,9 @@ Flow per track:
      then search MB (cached) on the entry's own artist/title and pool every
      other entry with that artist/title whose length is within 3 s of the file.
      Take the Earliest release across the pool and propose the entry carrying
-     it, via `mb_filter.payload_to_tags`. A failed pool request skips the Track.
+     it, via `mb_filter.payload_to_tags`; when that entry has no remixer
+     credit, the lowest-ID pooled entry with one supplies it. A failed pool
+     request skips the Track.
      With no official Release only the Recording's fields are proposed and the
      notes say so. When not identified: no MB tags, and the enrichers and art
      sources carry the diff on their own.
@@ -53,6 +55,7 @@ from crater.tags.mb_filter import (
     artist_credit_join,
     earliest_release,
     payload_to_tags,
+    remixer_credit,
 )
 from crater.tags.merge import (
     DEFAULT_FIELD_SOURCES,
@@ -79,8 +82,9 @@ MB_BROWSE_LIMIT = 100  # the most MB returns per browse page
 # limiter already spaces attempts at least a second apart.
 MB_ATTEMPTS = 4
 # P1 cached the musicbrainzngs payload, which has no Release data, under
-# "mb-recording"; a new source name makes those entries miss.
-MB_RECORDING_CACHE = "mb-recording-releases"
+# "mb-recording", and "mb-recording-releases" entries have no remixer credits;
+# a new source name makes those entries miss.
+MB_RECORDING_CACHE = "mb-recording-rels"
 # Searches cached under "mb-search" asked for 10 hits, too few to reach a
 # length-matching hit ranked low by a differing credit; a new name makes them miss.
 MB_SEARCH_CACHE = "mb-search-100"
@@ -198,12 +202,13 @@ class RealMbClient:
     def get_recording(self, recording_mbid: str) -> dict[str, Any]:
         """The Recording plus every Release that carries it, in MB's JSON shape.
 
-        A recording lookup cannot include labels or release groups, so the
+        The recording lookup includes its artist relationships, which carry the
+        remixer credits. It cannot include labels or release groups, so the
         Releases come from a paged browse. Both requests take the plain JSON path
         genres use, so the payload has one shape: MB's JSON, not musicbrainzngs's.
         """
         recording = self._get(
-            f"{MB_WS}/recording/{recording_mbid}?inc=artists&fmt=json"
+            f"{MB_WS}/recording/{recording_mbid}?inc=artists+artist-rels&fmt=json"
         )
         releases: list[Any] = []
         while True:
@@ -411,6 +416,15 @@ def _carrier(
     return min(carriers, key=lambda entry: entry[0])
 
 
+def _pooled_remixer(pool: list[tuple[str, dict[str, Any]]]) -> str | None:
+    """The remixer credit of the lowest-ID pooled entry that has one: a duplicate
+    entry may carry the credit the proposed entry lacks."""
+    for _, payload in sorted(pool, key=lambda entry: entry[0]):
+        if remixer := remixer_credit(payload):
+            return remixer
+    return None
+
+
 def _propose_art(
     ctx: TrackContext,
     stager: ArtStager | None,
@@ -477,6 +491,8 @@ def lookup_track(
         recording_mbid, payload = _carrier(pool, release)
         earliest_mbid = release.get("id") if release else None
         mb_tags = payload_to_tags(payload, release, earliest_mbid=earliest_mbid)
+        if mb_tags["remixer"] is None:
+            mb_tags["remixer"] = _pooled_remixer(pool)
 
     before = _current_str_dict(path)
     if mb_title := mb_tags.get("title"):

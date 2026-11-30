@@ -7,13 +7,17 @@ from typing import Literal
 class TrackTags:
     title: str | None = None
     artist: str | None = None
+    remixer: str | None = None
     album: str | None = None
+    album_artist: str | None = None
     release_year: int | None = None
     release_month: int | None = None
     release_day: int | None = None
     track_no: int | None = None
+    disc_no: int | None = None
     genre: str | None = None
     label: str | None = None
+    catalog_number: str | None = None
     key: str | None = None
     bpm: float | None = None
     recording_mbid: str | None = None
@@ -25,13 +29,17 @@ class TrackTags:
 TAGGABLE_FIELDS: tuple[str, ...] = (
     "title",
     "artist",
+    "remixer",
     "album",
+    "album_artist",
     "release_year",
     "release_month",
     "release_day",
     "track_no",
+    "disc_no",
     "genre",
     "label",
+    "catalog_number",
     "key",
     "bpm",
     "recording_mbid",

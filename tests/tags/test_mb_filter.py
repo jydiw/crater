@@ -217,11 +217,13 @@ class TestPayloadToTags:
         assert tags == {
             "title": "Song",
             "artist": "Artist",
+            "remixer": None,
             "album": "Album",
             "release_year": "1996",
             "release_month": "9",
             "release_day": "23",
             "label": "Warp",
+            "catalog_number": "WARPCD43",
             "recording_mbid": "rec-1",
             "release_mbid": "rel-1",
             "earliest_mbid": "rel-0",
@@ -281,3 +283,92 @@ class TestPayloadToTags:
         tags = payload_to_tags(payload, release)
         for f in ("bpm", "genre", "key", "track_no"):
             assert f not in tags
+
+
+_PAYLOAD = {"id": "x", "title": "T", "artist-credit": [{"name": "A"}]}
+
+
+def _with_label_info(label_info: list) -> dict:
+    return {"id": "r", "title": "Alb", "date": "2020", "label-info": label_info}
+
+
+def _artist_rel(type_: str, name: str) -> dict:
+    """One artist relationship as MB's JSON recording lookup returns it."""
+    return {
+        "type": type_,
+        "target-type": "artist",
+        "direction": "backward",
+        "target-credit": "",
+        "attributes": [],
+        "artist": {"id": f"art-{name}", "name": name, "sort-name": name},
+    }
+
+
+class TestCatalogNumber:
+    @pytest.mark.parametrize(
+        "label_info,label,catno",
+        [
+            (
+                [
+                    {"catalog-number": None, "label": {"name": "Distributor"}},
+                    {"catalog-number": "TEST-014", "label": {"name": "Test Label"}},
+                ],
+                "Test Label",
+                "TEST-014",
+            ),
+            (
+                [
+                    {"catalog-number": None, "label": {"name": "First"}},
+                    {"catalog-number": "X-1", "label": None},
+                ],
+                "First",
+                None,
+            ),
+            (
+                [
+                    {"catalog-number": "[none]", "label": {"name": "Only"}},
+                ],
+                "Only",
+                None,
+            ),
+            ([], None, None),
+        ],
+    )
+    def test_comes_from_the_same_entry_as_the_label(
+        self, label_info: list, label: str | None, catno: str | None
+    ) -> None:
+        tags = payload_to_tags(_PAYLOAD, _with_label_info(label_info))
+        assert (tags["label"], tags["catalog_number"]) == (label, catno)
+
+    def test_no_release_gives_no_catalog_number(self) -> None:
+        assert payload_to_tags(_PAYLOAD, None)["catalog_number"] is None
+
+
+class TestRemixer:
+    def test_remixers_are_joined_in_mb_order(self) -> None:
+        payload = _PAYLOAD | {
+            "relations": [
+                _artist_rel("remixer", "First Remixer"),
+                _artist_rel("vocal", "A Singer"),
+                _artist_rel("remixer", "Second Remixer"),
+            ]
+        }
+        assert payload_to_tags(payload, None)["remixer"] == (
+            "First Remixer, Second Remixer"
+        )
+
+    def test_a_producer_is_not_a_remixer(self) -> None:
+        payload = _PAYLOAD | {"relations": [_artist_rel("producer", "A Producer")]}
+        assert payload_to_tags(payload, None)["remixer"] is None
+
+    @pytest.mark.parametrize("relations", [[], None])
+    def test_no_relations_give_no_remixer(self, relations: list | None) -> None:
+        payload = dict(_PAYLOAD)
+        if relations is not None:
+            payload["relations"] = relations
+        assert payload_to_tags(payload, None)["remixer"] is None
+
+    def test_album_artist_and_disc_number_are_never_proposed(self) -> None:
+        tags = payload_to_tags(_PAYLOAD, None)
+        assert "album_artist" not in tags
+        assert "disc_no" not in tags

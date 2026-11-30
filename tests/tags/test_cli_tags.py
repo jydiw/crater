@@ -210,6 +210,27 @@ class TestCliDiffSources:
         assert "warning: unknown tag source 'beatport' (skipped)" in result.output
         assert "warning: unknown tag field 'mood' (skipped)" in result.output
 
+    def test_the_new_fields_are_not_warned_about(
+        self, cli: Callable[..., Result], tmp_path: Path, track_id: int
+    ) -> None:
+        config = tmp_path / "xdg" / "crater" / "config.toml"
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text(
+            "[tags.sources]\n"
+            'remixer = ["musicbrainz"]\n'
+            'catalog_number = ["musicbrainz"]\n'
+            "album_artist = []\n"
+            "disc_no = []\n"
+            'mood = ["deezer"]\n'
+        )
+
+        result = cli("tags", "diff", "--track", str(track_id))
+
+        assert result.exit_code == 0
+        for name in ("remixer", "catalog_number", "album_artist", "disc_no"):
+            assert f"unknown tag field '{name}'" not in result.output
+        assert "warning: unknown tag field 'mood' (skipped)" in result.output
+
     def test_the_source_option_no_longer_exists(
         self, cli: Callable[..., Result], track_id: int
     ) -> None:

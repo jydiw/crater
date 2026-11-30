@@ -2,7 +2,8 @@
 payload. No network, no DB — easy to test against hand-crafted JSON fixtures.
 
 The "payload" passed around here is what `RealMbClient.get_recording` returns:
-MusicBrainz's JSON recording lookup (`inc=artists`) with a "releases" key
+MusicBrainz's JSON recording lookup (`inc=artists+artist-rels`, so its
+"relations" list carries the remixer credits) with a "releases" key
 holding every Release that carries the Recording, browsed page by page with
 `inc=labels+media+release-groups` (date, country, status, release group with
 its primary and secondary types, medium formats, label names and Catalog
@@ -109,14 +110,25 @@ def _label_name(label_info: dict) -> str | None:
     return (label_info.get("label") or {}).get("name") or None
 
 
-def _label(release: dict) -> str | None:
+def _label_entry(release: dict) -> dict:
     """The first label entry that has both a name and a Catalog number, so the
-    label matches the number printed with it; otherwise the first name."""
+    label matches the number printed with it; otherwise the first with a name.
+    Empty when no entry has a name."""
     named = [li for li in _label_info(release) if _label_name(li)]
     for li in named:
         if _catalog_number(li):
-            return _label_name(li)
-    return _label_name(named[0]) if named else None
+            return li
+    return named[0] if named else {}
+
+
+def remixer_credit(payload: dict) -> str | None:
+    """The Recording's remixer credits, in MB's order."""
+    names = [
+        rel["artist"]["name"]
+        for rel in payload.get("relations") or []
+        if rel.get("type") == "remixer" and (rel.get("artist") or {}).get("name")
+    ]
+    return ", ".join(names) or None
 
 
 def payload_to_tags(
@@ -127,21 +139,25 @@ def payload_to_tags(
 ) -> dict[str, str | None]:
     """Map the recording+release pair to our taggable-field dict.
 
-    Only returns fields we can confidently derive from MB. Track number, genre,
-    key, and bpm are never proposed here — the file's existing values win.
+    Only returns fields we can confidently derive from MB. Track number, disc
+    number, album artist, genre, key, and bpm are never proposed here — the
+    file's existing values win.
     Without a release only the Recording's own fields are proposed.
     """
     release = release or {}
     y, m, d = parse_partial_date(release.get("date"))
     artist = artist_credit_join(payload.get("artist-credit") or [])
+    label_entry = _label_entry(release)
     return {
         "title": payload.get("title"),
         "artist": artist or None,
+        "remixer": remixer_credit(payload),
         "album": release.get("title"),
         "release_year": str(y) if y is not None else None,
         "release_month": str(m) if m is not None else None,
         "release_day": str(d) if d is not None else None,
-        "label": _label(release),
+        "label": _label_name(label_entry),
+        "catalog_number": _catalog_number(label_entry),
         "recording_mbid": payload.get("id"),
         "release_mbid": release.get("id"),
         "earliest_mbid": earliest_mbid,

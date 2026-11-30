@@ -1,0 +1,4 @@
+ALTER TABLE track ADD COLUMN remixer TEXT;
+ALTER TABLE track ADD COLUMN catalog_number TEXT;
+ALTER TABLE track ADD COLUMN album_artist TEXT;
+ALTER TABLE track ADD COLUMN disc_no INTEGER;

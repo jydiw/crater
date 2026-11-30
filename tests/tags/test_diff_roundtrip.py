@@ -8,8 +8,10 @@ import pytest
 
 from crater.db.repo import ChangeRepo, TrackRepo
 from crater.tags.api import apply_diff, generate_diff, read_diff_csv, write_diff_csv
+from crater.tags.io import read_tags
 from crater.tags.lookup import AcoustIdMatch
 from crater.tags.models import TAGGABLE_FIELDS, ArtChange, TrackDiff
+from crater.tags.values import current_str
 from tests.conftest import _write_silent_flac
 from tests.tags.test_lookup import StubClient
 
@@ -245,6 +247,112 @@ class TestCsvRoundtrip:
 
         loaded = read_diff_csv(out)
         assert loaded[0].after["title"] == "User Override"
+
+
+# ---------------------------------------------------------------------------
+# Remixer, Catalog number, album artist, disc number columns
+# ---------------------------------------------------------------------------
+
+_NEW_COLUMNS = ("remixer", "album_artist", "disc_no", "catalog_number")
+
+
+class TestCsvReleaseFields:
+    def test_the_header_has_a_column_for_each_field(
+        self, tmp_path: Path, flac_with_tags: Path
+    ) -> None:
+        out = tmp_path / "diff.csv"
+        write_diff_csv([_make_diff(1, flac_with_tags)], out)
+
+        with out.open(newline="") as f:
+            headers = csv.DictReader(f).fieldnames
+        assert headers is not None
+        assert headers[6:] == [
+            "title",
+            "artist",
+            "remixer",
+            "album",
+            "album_artist",
+            "release_year",
+            "release_month",
+            "release_day",
+            "track_no",
+            "disc_no",
+            "genre",
+            "label",
+            "catalog_number",
+            "key",
+            "bpm",
+            "recording_mbid",
+            "release_mbid",
+            "earliest_mbid",
+            "album_art",
+        ]
+
+    def test_the_fields_round_trip(self, tmp_path: Path, flac_with_tags: Path) -> None:
+        diff = _make_diff(
+            1,
+            flac_with_tags,
+            remixer="First Remixer, Second Remixer",
+            album_artist="Various Artists",
+            disc_no="2",
+            catalog_number="TEST-001",
+        )
+        out = tmp_path / "diff.csv"
+        write_diff_csv([diff], out)
+
+        [loaded] = read_diff_csv(out)
+        assert loaded.after["remixer"] == "First Remixer, Second Remixer"
+        assert loaded.after["album_artist"] == "Various Artists"
+        assert loaded.after["disc_no"] == "2"
+        assert loaded.after["catalog_number"] == "TEST-001"
+
+    def test_a_csv_without_the_columns_applies_and_leaves_those_tags_alone(
+        self, db: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        path = _write_silent_flac(
+            tmp_path / "older.flac",
+            tags={
+                "title": "Old Title",
+                "remixer": "File Remixer",
+                "catalognumber": "FILE-001",
+                "albumartist": "File Album Artist",
+                "discnumber": "2",
+            },
+        )
+        generate_diff(db, [path])
+        row = TrackRepo(db).get_by_path(path.resolve())
+        assert row is not None
+        tags = read_tags(path)
+        before = {f: current_str(tags, f) for f in TAGGABLE_FIELDS}
+        diff = TrackDiff(
+            track_id=row["id"],
+            path=path.resolve(),
+            decision="accept",
+            confidence="high",
+            before=before,
+            after=before | {"title": "New Title"},
+        )
+        out = tmp_path / "diff.csv"
+        write_diff_csv([diff], out)
+        with out.open(newline="") as f:
+            rows = list(csv.DictReader(f))
+        older = [c for c in rows[0] if c not in _NEW_COLUMNS]
+        with out.open("w", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=older, extrasaction="ignore")
+            writer.writeheader()
+            writer.writerows(rows)
+
+        result = apply_diff(db, out)
+
+        assert result.errors == []
+        assert result.skipped_drift == []
+        assert result.applied == 1
+        after = read_tags(path)
+        assert after.title == "New Title"
+        assert after.remixer == "File Remixer"
+        assert after.catalog_number == "FILE-001"
+        assert after.album_artist == "File Album Artist"
+        assert after.disc_no == 2
 
 
 # ---------------------------------------------------------------------------

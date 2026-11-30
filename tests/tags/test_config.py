@@ -112,3 +112,23 @@ class TestUnknownSourceNames:
         field_sources = {"album_art": cfg_mod.DEFAULT_ART_SOURCES}
         assert unknown_field_names(field_sources) == []
         assert unknown_source_names(field_sources, KNOWN_SOURCES) == []
+
+
+class TestReleaseFieldSources:
+    def test_the_four_fields_take_a_source_order(self, xdg: Path) -> None:
+        _write_config(
+            xdg,
+            "[tags.sources]\n"
+            'remixer = ["musicbrainz"]\n'
+            'catalog_number = ["musicbrainz"]\n'
+            "album_artist = []\n"
+            "disc_no = []\n"
+            'mood = ["deezer"]\n',
+        )
+        field_sources = cfg_mod.tags_sources(cfg_mod.load())
+
+        assert field_sources["remixer"] == ("musicbrainz",)
+        assert field_sources["catalog_number"] == ("musicbrainz",)
+        assert field_sources["album_artist"] == ()
+        assert field_sources["disc_no"] == ()
+        assert unknown_field_names(field_sources) == ["mood"]

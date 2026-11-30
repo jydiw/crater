@@ -368,3 +368,97 @@ def test_flac_read_drops_track_total(tmp_path: Path) -> None:
 
 def test_flac_read_with_no_tags_is_empty(tmp_path: Path) -> None:
     assert read_tags(_flac(tmp_path)) == TrackTags()
+
+
+# ---------------------------------------------------------------------------
+# Remixer, Catalog number, album artist, disc number
+# ---------------------------------------------------------------------------
+
+_RELEASE_FIELDS = TrackTags(
+    remixer="First Remixer, Second Remixer",
+    album_artist="Various Artists",
+    disc_no=2,
+    catalog_number="TEST-001",
+)
+
+
+def test_mp3_writes_the_release_fields_under_their_id3_frames(tmp_path: Path) -> None:
+    path = _mp3(tmp_path)
+    write_tags(path, _RELEASE_FIELDS)
+    id3 = _id3(path)
+    assert id3["TPE4"].text == ["First Remixer, Second Remixer"]
+    assert id3["TPE2"].text == ["Various Artists"]
+    assert id3["TPOS"].text == ["2"]
+    assert id3["TXXX:CATALOGNUMBER"].text == ["TEST-001"]
+    assert read_tags(path) == _RELEASE_FIELDS
+
+
+def test_mp3_reads_the_release_fields_from_raw_frames(tmp_path: Path) -> None:
+    path = _mp3(tmp_path)
+    _add_id3(
+        path,
+        mutagen.id3.TPE4(encoding=3, text=["First Remixer, Second Remixer"]),
+        mutagen.id3.TPE2(encoding=3, text=["Various Artists"]),
+        mutagen.id3.TPOS(encoding=3, text=["2/3"]),
+        mutagen.id3.TXXX(encoding=3, desc="CATALOGNUMBER", text=["TEST-001"]),
+    )
+    assert read_tags(path) == _RELEASE_FIELDS
+
+
+def test_mp3_cleared_release_fields_remove_their_frames(tmp_path: Path) -> None:
+    path = _mp3(tmp_path)
+    write_tags(path, _RELEASE_FIELDS)
+    write_tags(path, TrackTags())
+    id3 = _id3(path)
+    for frame_id in ("TPE4", "TPE2", "TPOS", "TXXX:CATALOGNUMBER"):
+        assert frame_id not in id3, frame_id
+
+
+def test_flac_writes_the_release_fields_under_their_vorbis_names(
+    tmp_path: Path,
+) -> None:
+    path = _flac(tmp_path)
+    write_tags(path, _RELEASE_FIELDS)
+    vc = _vorbis(path)
+    assert vc["remixer"] == ["First Remixer, Second Remixer"]
+    assert vc["albumartist"] == ["Various Artists"]
+    assert vc["discnumber"] == ["2"]
+    assert vc["catalognumber"] == ["TEST-001"]
+    assert read_tags(path) == _RELEASE_FIELDS
+
+
+def test_flac_reads_the_release_fields_from_raw_comments(tmp_path: Path) -> None:
+    path = _flac(tmp_path)
+    _add_vorbis(
+        path,
+        {
+            "remixer": "First Remixer, Second Remixer",
+            "albumartist": "Various Artists",
+            "discnumber": "2/3",
+            "catalognumber": "TEST-001",
+        },
+    )
+    assert read_tags(path) == _RELEASE_FIELDS
+
+
+def test_flac_cleared_release_fields_remove_their_comments(tmp_path: Path) -> None:
+    path = _flac(tmp_path)
+    write_tags(path, _RELEASE_FIELDS)
+    write_tags(path, TrackTags())
+    vc = _vorbis(path)
+    for key in ("remixer", "albumartist", "discnumber", "catalognumber"):
+        assert key not in vc, key
+
+
+def test_mp3_a_changed_disc_number_is_written_bare(tmp_path: Path) -> None:
+    path = _mp3(tmp_path)
+    _add_id3(path, mutagen.id3.TPOS(encoding=3, text=["1/2"]))
+    write_tags(path, TrackTags(disc_no=2))
+    assert _id3(path)["TPOS"].text == ["2"]
+
+
+def test_flac_a_changed_disc_number_is_written_bare(tmp_path: Path) -> None:
+    path = _flac(tmp_path)
+    _add_vorbis(path, {"discnumber": "1/2"})
+    write_tags(path, TrackTags(disc_no=2))
+    assert _vorbis(path)["discnumber"] == ["2"]
