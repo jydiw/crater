@@ -15,11 +15,14 @@ from click.testing import CliRunner, Result
 
 from crater.cli import main
 from crater.db.repo import TrackRepo
-from crater.tags.api import generate_diff
-from crater.tags.errors import ConfigError
+from crater.tags.api import generate_diff, pin_release
+from crater.tags.errors import ConfigError, MBLookupError
 from crater.tags.lookup import LookupConfig
 from crater.tags.models import ApplyResult
+from tests.conftest import _write_silent_flac
+from tests.tags import test_pins as pins
 from tests.tags.test_comments import _flac, _mp3
+from tests.tags.test_lookup import StubClient, _entry, _search_match
 
 
 @pytest.fixture()
@@ -356,3 +359,162 @@ class TestCliComments:
         result = cli("tags", "comments", str(tmp_library), "--limit", "0")
 
         assert result.exit_code == 2
+
+
+# ---------------------------------------------------------------------------
+# releases / pin / unpin
+# ---------------------------------------------------------------------------
+
+
+def _bare_client() -> StubClient:
+    """The Track titled "Bare" is a Recording no Release carries."""
+    return pins._client(
+        search_matches=[_search_match(title="Bare", recording_id="rec-bare")],
+        recordings={"rec-bare": {**_entry("rec-bare"), "title": "Bare"}},
+    )
+
+
+class TestCliPins:
+    def test_releases_lists_the_candidates(
+        self,
+        cli: Callable[..., Result],
+        db: sqlite3.Connection,
+        flac_with_tags: Path,
+        track_id: int,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr("crater.cli.RealMbClient", lambda **kw: pins._client())
+
+        result = cli("tags", "releases", str(flac_with_tags))
+
+        assert result.exit_code == 0
+        assert result.stdout.splitlines() == [
+            "#  date        format          label           catalog  type"
+            "                 status     country  title                  release"
+            "                               marks",
+            "1  2001-01-01  CD              —               —        Single"
+            "               Promotion  GB       Promo Cut              "
+            f"{pins.PROMO_ID}  not official",
+            "2  2002-03-04  CD              Nimbus Records  NIM-001  Single"
+            "               Official   GB       Bright Single          "
+            f"{pins.SINGLE_ID}  earliest",
+            "3  2002-03-04  CD              Halyard         HAL-9    Single"
+            "               Official   GB       Bright Single Repress  "
+            f"{pins.REPRESS_ID}",
+            "4  2002        CD              —               —        Album"
+            "                Official   GB       Vague Album            "
+            f"{pins.ALBUM_ID}",
+            '5  —           12" Vinyl + CD  —               —        Album +'
+            " Compilation  Official   GB       Night Compilation      "
+            f"{pins.UNDATED_ID}",
+        ]
+
+        # A Recording on no Release.
+        bare = _write_silent_flac(
+            tmp_path / "bare.flac", {"artist": "Test Artist", "title": "Bare"}
+        )
+        generate_diff(db, [bare])
+        monkeypatch.setattr("crater.cli.RealMbClient", lambda **kw: _bare_client())
+        result = cli("tags", "releases", str(bare))
+
+        assert result.exit_code == 0
+        assert result.stdout == (
+            f"no release carries the recording of track {track_id + 1}.\n"
+        )
+
+        # A Track whose search is not cached yet, so MusicBrainz is asked.
+        other = _write_silent_flac(
+            tmp_path / "other.flac", {"artist": "Test Artist", "title": "Other"}
+        )
+        generate_diff(db, [other])
+        down = MBLookupError("mb down")
+        monkeypatch.setattr(
+            "crater.cli.RealMbClient", lambda **kw: pins._client(search_error=down)
+        )
+        result = cli("tags", "releases", str(other))
+
+        assert result.exit_code == 3
+        assert "error: mb down" in result.stderr
+
+    def test_pin_prints_the_resolved_release(
+        self,
+        cli: Callable[..., Result],
+        db: sqlite3.Connection,
+        flac_with_tags: Path,
+        track_id: int,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr("crater.cli.RealMbClient", lambda **kw: pins._client())
+
+        refused = cli("tags", "pin", "9", str(track_id))
+        result = cli("tags", "pin", "3", str(track_id))
+
+        assert refused.exit_code == 1
+        assert "error: no release 9 in the list" in refused.stderr
+        assert result.exit_code == 0
+        assert result.stdout.splitlines() == [
+            "#  date        format  label    catalog  type    status    country"
+            "  title                  release                               marks",
+            "3  2002-03-04  CD      Halyard  HAL-9    Single  Official  GB     "
+            f"  Bright Single Repress  {pins.REPRESS_ID}  pinned",
+            f"pinned track {track_id}.",
+        ]
+
+        # A Recording on no Release.
+        bare = _write_silent_flac(
+            tmp_path / "bare.flac", {"artist": "Test Artist", "title": "Bare"}
+        )
+        generate_diff(db, [bare])
+        monkeypatch.setattr("crater.cli.RealMbClient", lambda **kw: _bare_client())
+        empty = cli("tags", "pin", "1", str(bare))
+
+        assert empty.exit_code == 1
+        assert empty.stderr == (
+            f"error: no release carries the recording of track {track_id + 1}\n"
+        )
+
+        # A Track whose search is not cached yet, so MusicBrainz is asked.
+        other = _write_silent_flac(
+            tmp_path / "other.flac", {"artist": "Test Artist", "title": "Other"}
+        )
+        generate_diff(db, [other])
+        down = MBLookupError("mb down")
+        monkeypatch.setattr(
+            "crater.cli.RealMbClient", lambda **kw: pins._client(search_error=down)
+        )
+        failed = cli("tags", "pin", "1", str(other))
+
+        assert failed.exit_code == 3
+        assert failed.stderr == "error: mb down\n"
+
+        flac_with_tags.unlink()
+        skipped = cli("tags", "pin", "2", str(track_id))
+
+        assert skipped.exit_code == 0
+        assert skipped.stderr == f"skipped {flac_with_tags} — file not found\n"
+
+    def test_unpin_clears_each_named_track(
+        self,
+        cli: Callable[..., Result],
+        db: sqlite3.Connection,
+        flac_with_tags: Path,
+        track_id: int,
+        tmp_path: Path,
+    ) -> None:
+        other = _write_silent_flac(tmp_path / "other.flac", {"title": "Other"})
+        generate_diff(db, [other])
+        other_id = track_id + 1
+        pin_release(db, track_id, "3", client=pins._client(), lookup_cfg=pins.CFG)
+
+        unknown = cli("tags", "unpin", str(track_id), "999")
+        result = cli("tags", "unpin", str(flac_with_tags), str(other_id))
+
+        assert unknown.exit_code == 1
+        assert "error: unknown track: 999" in unknown.stderr
+        assert result.exit_code == 0
+        assert result.stdout.splitlines() == [
+            f"unpinned track {track_id}.",
+            f"track {other_id} had no pin.",
+        ]

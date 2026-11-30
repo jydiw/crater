@@ -34,7 +34,7 @@ def parse_partial_date(
     return (year, month, day)
 
 
-def _date_sort_key(date_str: str | None) -> tuple[int, int, int]:
+def date_sort_key(date_str: str | None) -> tuple[int, int, int]:
     y, m, d = parse_partial_date(date_str)
     if y is None:
         return _LATE_SENTINEL
@@ -46,7 +46,7 @@ def _release_sort_key(release: dict) -> tuple[tuple[int, int, int], bool, str]:
     """Earliest date, then a Release with a Catalog number, then ID, so the same
     input always gives the same pick."""
     return (
-        _date_sort_key(release.get("date")),
+        date_sort_key(release.get("date")),
         not _has_catalog_number(release),
         release.get("id") or "",
     )
@@ -71,7 +71,7 @@ def _label_info(release: dict) -> list[dict]:
     return release.get("label-info") or []
 
 
-def _catalog_number(label_info: dict) -> str | None:
+def catalog_number(label_info: dict) -> str | None:
     catno = label_info.get("catalog-number")
     # MusicBrainz's own placeholder for "this Release has no Catalog number"
     if not catno or catno == "[none]":
@@ -80,7 +80,7 @@ def _catalog_number(label_info: dict) -> str | None:
 
 
 def _has_catalog_number(release: dict) -> bool:
-    return any(_catalog_number(li) for li in _label_info(release))
+    return any(catalog_number(li) for li in _label_info(release))
 
 
 def _releases(payload: dict) -> list[dict]:
@@ -106,17 +106,17 @@ def earliest_release(payload: dict) -> dict | None:
     return min(pool, key=_release_sort_key)
 
 
-def _label_name(label_info: dict) -> str | None:
+def label_name(label_info: dict) -> str | None:
     return (label_info.get("label") or {}).get("name") or None
 
 
-def _label_entry(release: dict) -> dict:
+def label_entry(release: dict) -> dict:
     """The first label entry that has both a name and a Catalog number, so the
     label matches the number printed with it; otherwise the first with a name.
     Empty when no entry has a name."""
-    named = [li for li in _label_info(release) if _label_name(li)]
+    named = [li for li in _label_info(release) if label_name(li)]
     for li in named:
-        if _catalog_number(li):
+        if catalog_number(li):
             return li
     return named[0] if named else {}
 
@@ -147,7 +147,7 @@ def payload_to_tags(
     release = release or {}
     y, m, d = parse_partial_date(release.get("date"))
     artist = artist_credit_join(payload.get("artist-credit") or [])
-    label_entry = _label_entry(release)
+    entry = label_entry(release)
     return {
         "title": payload.get("title"),
         "artist": artist or None,
@@ -156,8 +156,8 @@ def payload_to_tags(
         "release_year": str(y) if y is not None else None,
         "release_month": str(m) if m is not None else None,
         "release_day": str(d) if d is not None else None,
-        "label": _label_name(label_entry),
-        "catalog_number": _catalog_number(label_entry),
+        "label": label_name(entry),
+        "catalog_number": catalog_number(entry),
         "recording_mbid": payload.get("id"),
         "release_mbid": release.get("id"),
         "earliest_mbid": earliest_mbid,

@@ -14,7 +14,8 @@ Flow per track:
      Take the Earliest release across the pool and propose the entry carrying
      it, via `mb_filter.payload_to_tags`; when that entry has no remixer
      credit, the lowest-ID pooled entry with one supplies it. A failed pool
-     request skips the Track.
+     request skips the Track. A pinned Track takes its Pinned release in place
+     of the Earliest release, and no Release when the pin is no longer listed.
      With no official Release only the Recording's fields are proposed and the
      notes say so. When not identified: no MB tags, and the enrichers and art
      sources carry the diff on their own.
@@ -37,7 +38,7 @@ from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import urlencode
 
-from crater.db.repo import SourceCacheRepo, TrackRepo
+from crater.db.repo import PinRepo, SourceCacheRepo, TrackRepo
 from crater.tags.art import ArtStager, read_art
 from crater.tags.cleanup import DEFAULT_KEEP_SITES, judge_comment
 from crater.tags.enrich import (
@@ -59,6 +60,7 @@ from crater.tags.match import (
 )
 from crater.tags.mb_filter import (
     artist_credit_join,
+    date_sort_key,
     earliest_release,
     payload_to_tags,
     remixer_credit,
@@ -296,8 +298,11 @@ def _search_identity(
     conn: sqlite3.Connection,
     client: MbClient,
     track_row: sqlite3.Row,
+    *,
+    strict: bool = False,
 ) -> _Identity | None:
-    """Identify by MB text search over the file's own artist/title."""
+    """Identify by MB text search over the file's own artist/title. A failed
+    search counts as no match unless `strict`, which raises MBLookupError."""
     artist = track_row["artist"]
     title = track_row["title"]
     if not artist or not title:
@@ -306,6 +311,8 @@ def _search_identity(
     try:
         matches = _cached_search(conn, client, artist, title)
     except MBLookupError:
+        if strict:
+            raise
         return None
 
     duration_s = read_duration(Path(track_row["path"]))
@@ -330,10 +337,16 @@ def _fingerprint_identity(
     conn: sqlite3.Connection,
     client: MbClient,
     track_row: sqlite3.Row,
+    *,
+    strict: bool = False,
 ) -> _Identity | None:
+    """A failed lookup counts as no match unless `strict`, which raises
+    MBLookupError."""
     try:
         matches = client.fingerprint_and_lookup(Path(track_row["path"]))
     except MBLookupError:
+        if strict:
+            raise
         return None
     matches = [m for m in matches if m.recording_id]
     if not matches:
@@ -349,6 +362,8 @@ def _resolve_identity(
     client: MbClient,
     track_row: sqlite3.Row,
     cfg: LookupConfig,
+    *,
+    strict: bool = False,
 ) -> _Identity | None:
     """Settle on a recording MBID: a confident stored one, else MB text search,
     else a fingerprint when a key is configured."""
@@ -361,13 +376,13 @@ def _resolve_identity(
     ):
         return _Identity(existing_mbid, float(existing_score), "stored")
 
-    searched = _search_identity(conn, client, track_row)
+    searched = _search_identity(conn, client, track_row, strict=strict)
     if searched is not None:
         return searched
 
     if not cfg.fingerprint_enabled:
         return None
-    return _fingerprint_identity(conn, client, track_row)
+    return _fingerprint_identity(conn, client, track_row, strict=strict)
 
 
 def _cached_recording(
@@ -407,6 +422,54 @@ def _pooled_entries(
             payload = _cached_recording(conn, client, hit.recording_id)
             pool.append((hit.recording_id, payload))
     return pool
+
+
+@dataclass
+class TrackReleases:
+    """The pool of entries that are the Track's Recording, and the Releases
+    they carry."""
+
+    pool: list[tuple[str, dict[str, Any]]]
+    # Each Release once, by date then ID: a list number names the same Release
+    # in `tags releases`, in `tags pin` and in the diff.
+    candidates: list[dict[str, Any]]
+    earliest: dict[str, Any] | None
+
+
+def track_releases(
+    conn: sqlite3.Connection,
+    client: MbClient,
+    recording_mbid: str,
+    duration_s: float | None,
+) -> TrackReleases:
+    """Raises MBLookupError."""
+    payload = _cached_recording(conn, client, recording_mbid)
+    pool = _pooled_entries(conn, client, recording_mbid, payload, duration_s)
+    by_id: dict[str | None, dict[str, Any]] = {}
+    for _, entry in pool:
+        for release in entry.get("releases") or []:
+            by_id.setdefault(release.get("id"), release)
+    candidates = sorted(
+        by_id.values(),
+        key=lambda r: (date_sort_key(r.get("date")), r.get("id") or ""),
+    )
+    return TrackReleases(pool, candidates, earliest_release({"releases": candidates}))
+
+
+def identified_releases(
+    conn: sqlite3.Connection,
+    client: MbClient,
+    track_row: sqlite3.Row,
+    cfg: LookupConfig,
+) -> TrackReleases | None:
+    """Identify the Track as the diff does and gather its Releases; None when
+    nothing matches. Unlike the diff, any failed MB request raises
+    MBLookupError: a listing cut short would number the Releases wrongly."""
+    identity = _resolve_identity(conn, client, track_row, cfg, strict=True)
+    if identity is None:
+        return None
+    duration_s = read_duration(Path(track_row["path"]))
+    return track_releases(conn, client, identity.recording_mbid, duration_s)
 
 
 def _carrier(
@@ -477,6 +540,7 @@ def lookup_track(
         return None
 
     identity = _resolve_identity(conn, client, track_row, lookup_cfg)
+    pinned_id = PinRepo(conn).get(track_id)
 
     # An unidentified track still gets enriched and staged: this library is
     # mostly extended mixes, which MB largely doesn't catalog, but Deezer,
@@ -487,21 +551,22 @@ def lookup_track(
     duration_s = read_duration(path)
     if identity is not None:
         try:
-            payload = _cached_recording(conn, client, identity.recording_mbid)
-            pool = _pooled_entries(
-                conn, client, identity.recording_mbid, payload, duration_s
-            )
+            found = track_releases(conn, client, identity.recording_mbid, duration_s)
         except MBLookupError:
             return None
 
-        release = earliest_release(
-            {"releases": [r for _, p in pool for r in p.get("releases") or []]}
+        earliest_mbid = found.earliest.get("id") if found.earliest else None
+        # A pinned Track never falls back to the Earliest release: a pin the
+        # Releases no longer include proposes no Release at all.
+        release = (
+            found.earliest
+            if pinned_id is None
+            else next((r for r in found.candidates if r["id"] == pinned_id), None)
         )
-        recording_mbid, payload = _carrier(pool, release)
-        earliest_mbid = release.get("id") if release else None
+        recording_mbid, payload = _carrier(found.pool, release)
         mb_tags = payload_to_tags(payload, release, earliest_mbid=earliest_mbid)
         if mb_tags["remixer"] is None:
-            mb_tags["remixer"] = _pooled_remixer(pool)
+            mb_tags["remixer"] = _pooled_remixer(found.pool)
 
     before = _current_str_dict(path)
     if mb_title := mb_tags.get("title"):
@@ -518,7 +583,11 @@ def lookup_track(
     elif identity.via != "stored":
         ctx.notes.append(f"identity: {identity.via} {identity.score:.2f}")
     no_release = identity is not None and release is None
-    if no_release:
+    if identity is not None and pinned_id is not None:
+        ctx.notes.append(
+            "release: pinned" if release else "release: pinned release not found"
+        )
+    elif no_release:
         ctx.notes.append("release: no official release")
     sources: dict[str, MetadataSource] = {
         "musicbrainz": MbSource(StaticSource("musicbrainz", mb_tags), mb_genre_fetcher),

@@ -14,12 +14,16 @@ from crater.tags.api import (
     find_track,
     forget_track,
     format_history,
+    format_releases,
     generate_diff,
     list_missing,
+    list_releases,
+    pin_release,
     prune_missing,
     read_diff_csv,
     revert_batch,
     track_history,
+    unpin_track,
     write_diff_csv,
 )
 from crater.tags.art import ArtStager, CaaArtSource
@@ -34,7 +38,7 @@ from crater.tags.enrich import (
     unknown_field_names,
     unknown_source_names,
 )
-from crater.tags.errors import CraterError
+from crater.tags.errors import CraterError, MBLookupError
 from crater.tags.lookup import LookupConfig, RealMbClient
 from crater.tags.merge import DEFAULT_FIELD_SOURCES
 from crater.tags.ratelimit import RateLimiter
@@ -59,6 +63,17 @@ def _art_sources(
         elif name == "itunes":
             sources.append(ITunesArtSource(cache, limiter))
     return sources
+
+
+def _identity_lookup(crater_cfg: dict) -> tuple[RealMbClient, LookupConfig]:
+    """The client and the identity settings `releases` and `pin` share with diff,
+    so they identify a Track the way the diff does."""
+    acoustid_key = cfg_mod.tags_acoustid_key(crater_cfg)
+    lookup_cfg = LookupConfig(
+        acoustid_skip=cfg_mod.tags_acoustid_skip(crater_cfg),
+        fingerprint_enabled=acoustid_key is not None,
+    )
+    return RealMbClient(acoustid_key=acoustid_key), lookup_cfg
 
 
 def _resolve_out_path(out: Path | None, library_root: Path) -> Path:
@@ -506,3 +521,89 @@ def tags_comments(ctx: click.Context, paths: tuple[Path, ...], limit: int) -> No
         click.echo(
             "  ".join(c.ljust(w) for c, w in zip(row, widths, strict=True)).rstrip()
         )
+
+
+@tags.command("releases")
+@click.argument("track")
+@click.pass_context
+def tags_releases(ctx: click.Context, track: str) -> None:
+    """List the Releases that carry one track's Recording (id or path)."""
+    db_path: Path = ctx.obj["db_path"]
+    client, lookup_cfg = _identity_lookup(ctx.obj["cfg"])
+
+    conn = open_db(db_path)
+    try:
+        row = find_track(conn, track)
+        listed = list_releases(conn, row["id"], client=client, lookup_cfg=lookup_cfg)
+    except MBLookupError as exc:
+        click.echo(f"error: {exc}", err=True)
+        sys.exit(3)
+    except CraterError as exc:
+        click.echo(f"error: {exc}", err=True)
+        sys.exit(1)
+    finally:
+        conn.close()
+
+    if listed is None:
+        click.echo(f"skipped {row['path']} — file not found", err=True)
+        return
+    if not listed:
+        click.echo(f"no release carries the recording of track {row['id']}.")
+        return
+    click.echo(format_releases(listed))
+
+
+@tags.command("pin")
+@click.argument("release")
+@click.argument("track")
+@click.pass_context
+def tags_pin(ctx: click.Context, release: str, track: str) -> None:
+    """Pin one track (id or path) to a Release: a number from `tags releases`,
+    a MusicBrainz release ID, or a MusicBrainz release address."""
+    db_path: Path = ctx.obj["db_path"]
+    client, lookup_cfg = _identity_lookup(ctx.obj["cfg"])
+
+    conn = open_db(db_path)
+    try:
+        row = find_track(conn, track)
+        pinned = pin_release(
+            conn, row["id"], release, client=client, lookup_cfg=lookup_cfg
+        )
+    except MBLookupError as exc:
+        click.echo(f"error: {exc}", err=True)
+        sys.exit(3)
+    except CraterError as exc:
+        click.echo(f"error: {exc}", err=True)
+        sys.exit(1)
+    finally:
+        conn.close()
+
+    if pinned is None:
+        click.echo(f"skipped {row['path']} — file not found", err=True)
+        return
+    click.echo(format_releases([pinned]))
+    click.echo(f"pinned track {row['id']}.")
+
+
+@tags.command("unpin")
+@click.argument("tracks", nargs=-1, required=True)
+@click.pass_context
+def tags_unpin(ctx: click.Context, tracks: tuple[str, ...]) -> None:
+    """Clear the pin of each track (id or path)."""
+    db_path: Path = ctx.obj["db_path"]
+
+    conn = open_db(db_path)
+    try:
+        # Every reference resolves before any pin is cleared, so a typo
+        # leaves the whole call undone.
+        rows = [find_track(conn, track) for track in tracks]
+        for row in rows:
+            if unpin_track(conn, row["id"]):
+                click.echo(f"unpinned track {row['id']}.")
+            else:
+                click.echo(f"track {row['id']} had no pin.")
+    except CraterError as exc:
+        click.echo(f"error: {exc}", err=True)
+        sys.exit(1)
+    finally:
+        conn.close()
