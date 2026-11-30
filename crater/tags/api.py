@@ -6,6 +6,8 @@ from pathlib import Path
 
 from crater.tags.apply import apply_diff as _apply_diff
 from crater.tags.art import ArtStager
+from crater.tags.comments import CommentReport
+from crater.tags.comments import comment_report as _comment_report
 from crater.tags.delete import forget_track as _forget_track
 from crater.tags.delete import list_missing as _list_missing
 from crater.tags.delete import prune_missing as _prune_missing
@@ -103,3 +105,16 @@ def prune_missing(
     conn: sqlite3.Connection, *, dry_run: bool = False
 ) -> list[sqlite3.Row]:
     return _prune_missing(conn, dry_run=dry_run)
+
+
+def comment_report(
+    conn: sqlite3.Connection | None,
+    paths: Iterable[Path] | None = None,
+    *,
+    keep_sites: Iterable[str],
+    stamps: Iterable[str],
+    limit: int = 50,
+) -> CommentReport:
+    return _comment_report(
+        conn, paths, keep_sites=keep_sites, stamps=stamps, limit=limit
+    )

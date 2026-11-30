@@ -15,9 +15,11 @@ from click.testing import CliRunner, Result
 
 from crater.cli import main
 from crater.db.repo import TrackRepo
+from crater.tags.api import generate_diff
 from crater.tags.errors import ConfigError
 from crater.tags.lookup import LookupConfig
 from crater.tags.models import ApplyResult
+from tests.tags.test_comments import _flac, _mp3
 
 
 @pytest.fixture()
@@ -284,3 +286,73 @@ class TestCliDiffSources:
 
         assert result.exit_code == 2
         assert "No such option: --source" in result.output
+
+
+# ---------------------------------------------------------------------------
+# comments
+# ---------------------------------------------------------------------------
+
+
+class TestCliComments:
+    def test_prints_the_most_common_values_of_the_named_paths(
+        self, cli: Callable[..., Result], tmp_library: Path, tmp_path: Path
+    ) -> None:
+        # An existing config keeps the first-run scaffold notice off stderr.
+        config = tmp_path / "xdg" / "crater" / "config.toml"
+        config.parent.mkdir(parents=True)
+        config.write_text("")
+        music = tmp_library / "music"
+        (music / "sub").mkdir(parents=True)
+        _flac(
+            music / "a.flac",
+            comment=["QXR CREW", "Visit https://artist.bandcamp.com"],
+        )
+        _mp3(music / "sub" / "b.mp3", [("", "QXR CREW")])
+        _flac(music / "c.flac", description=["Zentrovia Promo"])
+        (music / "notes.txt").write_text("QXR CREW")
+        gone = tmp_library / "gone.flac"
+
+        result = cli("tags", "comments", str(music), str(gone), "--limit", "2")
+
+        assert result.exit_code == 0
+        assert result.stdout.splitlines() == [
+            "files  verdict     value",
+            '2      keep        "QXR CREW"',
+            '1      keep: shop  "Visit https://artist.bandcamp.com"',
+        ]
+        assert result.stderr.splitlines() == [f"skipped {gone} — file not found"]
+        assert not (tmp_library / "crater.db").exists()
+
+    def test_without_paths_tracked_files_are_judged_with_the_config_stamps(
+        self, cli: Callable[..., Result], db: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        config = tmp_path / "xdg" / "crater" / "config.toml"
+        config.parent.mkdir(parents=True)
+        config.write_text('[tags.cleanup]\nstamps = ["Zentrovía Promo"]\n')
+        one = _flac(tmp_path / "a.flac", comment=["Zentrovía Promo"])
+        two = _flac(tmp_path / "b.flac", comment=["Zentrovía Promo", "Mixed live"])
+        generate_diff(db, [one, two])
+
+        result = cli("tags", "comments", "--limit", "1")
+
+        assert result.exit_code == 0
+        assert result.stdout.splitlines() == [
+            "files  verdict             value",
+            '2      remove: stamp list  "Zentrovía Promo"',
+        ]
+
+    def test_without_paths_or_a_db_nothing_is_tracked_and_no_db_is_made(
+        self, cli: Callable[..., Result], tmp_library: Path
+    ) -> None:
+        result = cli("tags", "comments")
+
+        assert result.exit_code == 0
+        assert result.stdout == "no tracked files.\n"
+        assert not (tmp_library / "crater.db").exists()
+
+    def test_a_limit_below_1_is_a_usage_error(
+        self, cli: Callable[..., Result], tmp_library: Path
+    ) -> None:
+        result = cli("tags", "comments", str(tmp_library), "--limit", "0")
+
+        assert result.exit_code == 2

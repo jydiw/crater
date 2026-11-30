@@ -1,3 +1,4 @@
+import json
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -9,6 +10,7 @@ from crater.db.connection import open_db
 from crater.db.repo import SourceCacheRepo
 from crater.tags.api import (
     apply_diff,
+    comment_report,
     find_track,
     forget_track,
     format_history,
@@ -446,3 +448,61 @@ def tags_prune(ctx: click.Context, dry_run: bool, yes: bool) -> None:
         click.echo(f"forgot {len(pruned)} track(s).")
     finally:
         conn.close()
+
+
+@tags.command("comments")
+@click.argument("paths", nargs=-1, type=click.Path(path_type=Path))
+@click.option(
+    "--limit",
+    type=click.IntRange(min=1),
+    default=50,
+    help="Show at most this many values.",
+)
+@click.pass_context
+def tags_comments(ctx: click.Context, paths: tuple[Path, ...], limit: int) -> None:
+    """Show the most common comment values and whether cleanup would remove them.
+
+    With PATHs (files or folders) those are read without being registered;
+    without, every tracked file is read. Nothing is written.
+    """
+    db_path: Path = ctx.obj["db_path"]
+    crater_cfg: dict = ctx.obj["cfg"]
+    try:
+        keep_sites = cfg_mod.tags_cleanup_keep_sites(crater_cfg)
+        stamps = cfg_mod.tags_cleanup_stamps(crater_cfg)
+    except CraterError as exc:
+        click.echo(f"error: {exc}", err=True)
+        sys.exit(1)
+
+    if paths:
+        report = comment_report(
+            None, list(paths), keep_sites=keep_sites, stamps=stamps, limit=limit
+        )
+    else:
+        # Opening the DB would create it; a report must write nothing.
+        if not db_path.exists():
+            click.echo("no tracked files.")
+            return
+        conn = open_db(db_path)
+        try:
+            report = comment_report(
+                conn, keep_sites=keep_sites, stamps=stamps, limit=limit
+            )
+        finally:
+            conn.close()
+
+    for path, reason in report.skipped.items():
+        click.echo(f"skipped {path} — {reason}", err=True)
+    if not report.rows:
+        click.echo("no comment values found.")
+        return
+    rows = [
+        (str(r.count), r.verdict, json.dumps(r.text, ensure_ascii=False))
+        for r in report.rows
+    ]
+    header = ("files", "verdict", "value")
+    widths = [max(len(r[i]) for r in [header, *rows]) for i in range(len(header))]
+    for row in [header, *rows]:
+        click.echo(
+            "  ".join(c.ljust(w) for c, w in zip(row, widths, strict=True)).rstrip()
+        )
