@@ -85,17 +85,18 @@ class PinRepo:
     def __init__(self, conn: sqlite3.Connection) -> None:
         self._conn = conn
 
-    def get(self, track_id: int) -> str | None:
-        row = self._conn.execute(
-            "SELECT release_mbid FROM pin WHERE track_id = ?", (track_id,)
+    def get(self, track_id: int) -> sqlite3.Row | None:
+        return self._conn.execute(
+            "SELECT release_mbid, grouped FROM pin WHERE track_id = ?", (track_id,)
         ).fetchone()
-        return None if row is None else row["release_mbid"]
 
-    def put(self, track_id: int, release_mbid: str, pinned_at: int) -> None:
+    def put(
+        self, track_id: int, release_mbid: str, pinned_at: int, *, grouped: bool
+    ) -> None:
         self._conn.execute(
-            "INSERT OR REPLACE INTO pin (track_id, release_mbid, pinned_at)"
-            " VALUES (?,?,?)",
-            (track_id, release_mbid, pinned_at),
+            "INSERT OR REPLACE INTO pin (track_id, release_mbid, grouped, pinned_at)"
+            " VALUES (?,?,?,?)",
+            (track_id, release_mbid, int(grouped), pinned_at),
         )
         self._conn.commit()
 

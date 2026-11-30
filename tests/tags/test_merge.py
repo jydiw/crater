@@ -293,8 +293,8 @@ class TestDefaultFieldSources:
     def test_covers_every_taggable_field(self) -> None:
         assert set(DEFAULT_FIELD_SOURCES) == set(TAGGABLE_FIELDS)
 
-    def test_track_no_and_key_are_never_proposed(self) -> None:
-        assert DEFAULT_FIELD_SOURCES["track_no"] == ()
+    def test_track_no_comes_from_musicbrainz_and_key_is_never_proposed(self) -> None:
+        assert DEFAULT_FIELD_SOURCES["track_no"] == ("musicbrainz",)
         assert DEFAULT_FIELD_SOURCES["key"] == ()
 
     def test_musicbrainz_alone_proposes_nothing_for_bpm(self) -> None:

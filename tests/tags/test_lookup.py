@@ -47,6 +47,7 @@ class StubClient:
         search_matches: list[RecordingMatch] | None = None,
         search_error: Exception | None = None,
         recordings: dict[str, dict] | None = None,
+        releases: dict[str, dict] | None = None,
     ) -> None:
         self._matches = matches or []
         self._recording = recording or _default_recording()
@@ -59,6 +60,8 @@ class StubClient:
         self.mb_calls = 0
         self.search_calls = 0
         self.recording_ids: list[str] = []
+        self._releases = releases or {}
+        self.release_calls = 0
 
     def search_recording(self, artist: str, title: str) -> list[RecordingMatch]:
         self.search_calls += 1
@@ -78,6 +81,12 @@ class StubClient:
         if self.mb_error:
             raise self.mb_error
         return dict(self._recordings.get(recording_mbid, self._recording))
+
+    def get_release(self, release_mbid: str) -> dict[str, Any]:
+        self.release_calls += 1
+        if release_mbid not in self._releases:
+            raise MBLookupError(f"no canned release {release_mbid}")
+        return dict(self._releases[release_mbid])
 
 
 def _search_match(
@@ -1322,6 +1331,58 @@ class TestRealClientReleaseList:
         assert dead.urls == [_RECORDING_URL] * 4
         assert failed == []
         assert retried.after["album"] == "Sky Falls Down"
+
+
+_RELEASE_URL = (
+    "https://musicbrainz.org/ws/2/release/rel-abc"
+    "?inc=recordings+artist-credits&fmt=json"
+)
+_TRACK_LIST = {
+    "id": "rel-abc",
+    "title": "Night Compilation",
+    "artist-credit": [{"name": "Various Artists"}],
+    "media": [
+        {
+            "position": 1,
+            "format": "CD",
+            "tracks": [
+                {
+                    "position": 3,
+                    "number": "3",
+                    "length": 301920,
+                    "recording": {"id": "rec-abc", "length": 301000},
+                }
+            ],
+        }
+    ],
+}
+
+
+class TestRealClientTrackList:
+    def test_the_release_is_asked_for_with_its_recordings_and_artist_credit(
+        self,
+    ) -> None:
+        fetch = FakeFetch({_RELEASE_URL: _TRACK_LIST})
+
+        found = RealMbClient(fetch=fetch).get_release("rel-abc")
+
+        assert found == _TRACK_LIST
+        assert fetch.calls == [(_RELEASE_URL, "musicbrainz", 1.0)]
+
+    def test_a_response_with_no_media_list_raises(self) -> None:
+        fetch = FakeFetch({_RELEASE_URL: {"id": "rel-abc", "title": "No Media"}})
+
+        with pytest.raises(MBLookupError, match="no media list"):
+            RealMbClient(fetch=fetch).get_release("rel-abc")
+
+    def test_a_failed_request_is_retried_and_then_raises(self) -> None:
+        once = FakeFetch({_RELEASE_URL: _TRACK_LIST}, failures={_RELEASE_URL: 1})
+        dead = FakeFetch({_RELEASE_URL: _TRACK_LIST}, failures={_RELEASE_URL: 99})
+
+        assert RealMbClient(fetch=once).get_release("rel-abc") == _TRACK_LIST
+        with pytest.raises(MBLookupError, match="after 4 attempts"):
+            RealMbClient(fetch=dead).get_release("rel-abc")
+        assert dead.urls == [_RELEASE_URL] * 4
 
 
 def _remixer_rel(name: str) -> dict:

@@ -59,54 +59,65 @@ class Candidate:
 
 def list_releases(
     conn: sqlite3.Connection,
-    track_id: int,
+    track_ids: list[int],
     *,
     client: MbClient,
     lookup_cfg: LookupConfig,
 ) -> list[Candidate] | None:
-    """Every Release that carries the Track's Recording; None when its file is
-    missing. Raises MBLookupError when MB fails, CraterError when nothing matches."""
-    found = _track_releases(conn, track_id, client, lookup_cfg)
-    if found is None:
+    """Every Release that carries the Recording of each named Track whose file
+    exists; None when every file is missing. Raises MBLookupError when MB
+    fails, CraterError when a Track matches nothing."""
+    found = _tracks_releases(conn, track_ids, client, lookup_cfg)
+    if not found:
         return None
-    return _candidates(found, PinRepo(conn).get(track_id))
+    pins = PinRepo(conn)
+    return _candidates(list(found.values()), [_pinned_id(pins.get(t)) for t in found])
 
 
 def pin_release(
     conn: sqlite3.Connection,
-    track_id: int,
+    track_ids: list[int],
     release: str,
     *,
     client: MbClient,
     lookup_cfg: LookupConfig,
 ) -> Candidate | None:
-    """Pin the Release `release` names: a number from the list, a release ID or
-    a MusicBrainz release address. Returns its list row; None when the file is
-    missing. Raises CraterError, storing nothing, when it names no listed Release."""
+    """Pin each named Track whose file exists to the Release `release` names: a
+    number from the shared list, a release ID or a MusicBrainz release address.
+    More than one Track named is a group pin. Returns the Release's list row;
+    None when every file is missing. Raises CraterError, storing nothing, when
+    the Release does not carry every Track's Recording."""
     wanted = _release_ref(release)
-    found = _track_releases(conn, track_id, client, lookup_cfg)
-    if found is None:
+    found = _tracks_releases(conn, track_ids, client, lookup_cfg)
+    if not found:
         return None
-    ids = [r["id"] for r in found.candidates]
+    named = tracks_named(list(found))
+    shared = _candidates(list(found.values()), [None] * len(found))
+    ids = [c.release_id for c in shared]
     if not ids:
-        raise CraterError(f"no release carries the recording of track {track_id}")
+        raise CraterError(f"no release carries the recording of {named}")
     if isinstance(wanted, int):
         if not 1 <= wanted <= len(ids):
             raise CraterError(
-                f"no release {wanted} in the list for track {track_id} "
-                f"(1 to {len(ids)})"
+                f"no release {wanted} in the list for {named} (1 to {len(ids)})"
             )
         index = wanted - 1
     elif wanted in ids:
         index = ids.index(wanted)
     else:
+        lacking = [
+            t for t, f in found.items() if all(r["id"] != wanted for r in f.candidates)
+        ]
         raise CraterError(
-            f"release {wanted} does not carry the recording of track {track_id}"
+            f"release {wanted} does not carry the recording of {tracks_named(lacking)}"
         )
-    PinRepo(conn).put(track_id, ids[index], int(time.time()))
-    # The diff skips a reviewed Track, so the pin would never reach one.
-    TrackRepo(conn).clear_reviewed(track_id)
-    return _candidates(found, ids[index])[index]
+    grouped = len(set(track_ids)) > 1
+    now = int(time.time())
+    for track_id in found:
+        PinRepo(conn).put(track_id, ids[index], now, grouped=grouped)
+        # The diff skips a reviewed Track, so the pin would never reach one.
+        TrackRepo(conn).clear_reviewed(track_id)
+    return _candidates(list(found.values()), [ids[index]] * len(found))[index]
 
 
 def unpin_track(conn: sqlite3.Connection, track_id: int) -> bool:
@@ -160,25 +171,44 @@ def _release_ref(value: str) -> int | str:
     raise CraterError(f"not a release number, ID or MusicBrainz address: {value}")
 
 
-def _track_releases(
-    conn: sqlite3.Connection, track_id: int, client: MbClient, cfg: LookupConfig
-) -> TrackReleases | None:
-    row = TrackRepo(conn).get_by_id(track_id)
-    assert row is not None
-    if not Path(row["path"]).exists():
-        return None
-    found = identified_releases(conn, client, row, cfg)
-    if found is None:
-        raise CraterError(f"no MusicBrainz match for track {track_id}")
+def _tracks_releases(
+    conn: sqlite3.Connection, track_ids: list[int], client: MbClient, cfg: LookupConfig
+) -> dict[int, TrackReleases]:
+    """Each named Track whose file exists, once, with its Releases."""
+    found: dict[int, TrackReleases] = {}
+    for track_id in dict.fromkeys(track_ids):
+        row = TrackRepo(conn).get_by_id(track_id)
+        assert row is not None
+        if not Path(row["path"]).exists():
+            continue
+        releases = identified_releases(conn, client, row, cfg)
+        if releases is None:
+            raise CraterError(f"no MusicBrainz match for track {track_id}")
+        found[track_id] = releases
     return found
 
 
-def _candidates(found: TrackReleases, pinned_id: str | None) -> list[Candidate]:
-    earliest_id = found.earliest.get("id") if found.earliest else None
-    return [
-        _candidate(n, r, earliest_id, pinned_id)
-        for n, r in enumerate(found.candidates, 1)
-    ]
+def tracks_named(track_ids: list[int]) -> str:
+    if len(track_ids) == 1:
+        return f"track {track_ids[0]}"
+    return "tracks " + ", ".join(map(str, track_ids))
+
+
+def _pinned_id(pin: sqlite3.Row | None) -> str | None:
+    return None if pin is None else pin["release_mbid"]
+
+
+def _candidates(
+    found: list[TrackReleases], pinned_ids: list[str | None]
+) -> list[Candidate]:
+    """The Releases every Track's list holds, in that shared order. A mark
+    other than `not official` shows only when it holds for every Track."""
+    shared = set.intersection(*({r["id"] for r in f.candidates} for f in found))
+    earliest = {f.earliest.get("id") if f.earliest else None for f in found}
+    earliest_id = earliest.pop() if len(earliest) == 1 else None
+    pinned_id = pinned_ids[0] if len(set(pinned_ids)) == 1 else None
+    releases = [r for r in found[0].candidates if r["id"] in shared]
+    return [_candidate(n, r, earliest_id, pinned_id) for n, r in enumerate(releases, 1)]
 
 
 def _joined(values: list[str | None]) -> str | None:

@@ -24,6 +24,7 @@ from crater.tags.pins import Candidate
 from crater.tags.pins import format_releases as _format_releases
 from crater.tags.pins import list_releases as _list_releases
 from crater.tags.pins import pin_release as _pin_release
+from crater.tags.pins import tracks_named as _tracks_named
 from crater.tags.pins import unpin_track as _unpin_track
 from crater.tags.revert import revert_batch as _revert_batch
 from crater.tags.tracks import find_track as _find_track
@@ -127,23 +128,23 @@ def comment_report(
 
 def list_releases(
     conn: sqlite3.Connection,
-    track_id: int,
+    track_ids: list[int],
     *,
     client: MbClient,
     lookup_cfg: LookupConfig,
 ) -> list[Candidate] | None:
-    return _list_releases(conn, track_id, client=client, lookup_cfg=lookup_cfg)
+    return _list_releases(conn, track_ids, client=client, lookup_cfg=lookup_cfg)
 
 
 def pin_release(
     conn: sqlite3.Connection,
-    track_id: int,
+    track_ids: list[int],
     release: str,
     *,
     client: MbClient,
     lookup_cfg: LookupConfig,
 ) -> Candidate | None:
-    return _pin_release(conn, track_id, release, client=client, lookup_cfg=lookup_cfg)
+    return _pin_release(conn, track_ids, release, client=client, lookup_cfg=lookup_cfg)
 
 
 def unpin_track(conn: sqlite3.Connection, track_id: int) -> bool:
@@ -152,3 +153,7 @@ def unpin_track(conn: sqlite3.Connection, track_id: int) -> bool:
 
 def format_releases(candidates: list[Candidate]) -> str:
     return _format_releases(candidates)
+
+
+def tracks_named(track_ids: list[int]) -> str:
+    return _tracks_named(track_ids)

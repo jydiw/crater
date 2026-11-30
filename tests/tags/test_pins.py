@@ -60,12 +60,19 @@ _UNDATED = {
     ),
     "media": [{"format": '12" Vinyl'}, {"format": '12" Vinyl'}, {"format": "CD"}],
 }
+_ELSEWHERE = _release(ELSEWHERE_ID, "Elsewhere Pressing", "2005")
 CFG = LookupConfig(fingerprint_enabled=False)
+
+
+def _other(recording_id: str, title: str, *releases: dict) -> dict:
+    """An entry under another title, so no search hit pools with it."""
+    return {**_entry(recording_id, *releases), "title": title}
 
 
 def _client(**overrides: object) -> StubClient:
     """The fixture FLAC matches rec-a; rec-b is the same Recording by name and
-    length. Both carry the repress; only rec-b carries the single and the album."""
+    length. Both carry the repress; only rec-b carries the single and the album.
+    rec-c and rec-d are the Recordings of `_other_track`."""
     kwargs: dict = {
         "search_matches": [
             _search_match(recording_id="rec-a"),
@@ -74,6 +81,9 @@ def _client(**overrides: object) -> StubClient:
         "recordings": {
             "rec-a": _entry("rec-a", _UNDATED, _REPRESS, _PROMO),
             "rec-b": _entry("rec-b", _SINGLE, _REPRESS, _ALBUM),
+            "rec-c": _other("rec-c", "Second Track", _REPRESS, _SINGLE, _PROMO),
+            "rec-d": _other("rec-d", "Third Track", _ALBUM, _REPRESS, _PROMO),
+            "rec-e": _other("rec-e", "Fourth Track", _ELSEWHERE),
         },
     }
     return StubClient(**(kwargs | overrides))  # type: ignore[arg-type]
@@ -85,11 +95,81 @@ def _track_id(db: sqlite3.Connection, path: Path) -> int:
     return int(row["id"])
 
 
+def _other_track(
+    db: sqlite3.Connection, tmp_path: Path, recording_id: str, name: str
+) -> int:
+    """A Track already identified as `recording_id`, so no search names it."""
+    path = _write_silent_flac(
+        tmp_path / f"{name}.flac", {"artist": "Test Artist", "title": name}
+    )
+    generate_diff(db, [path])
+    other_id = _track_id(db, path)
+    TrackRepo(db).update_tags(other_id, {"recording_mbid": recording_id})
+    TrackRepo(db).set_mb_confidence(other_id, 0.95)
+    return other_id
+
+
+class TestSharedList:
+    def test_only_releases_carrying_every_track_are_listed_in_order(
+        self, db: sqlite3.Connection, track_id: int, tmp_path: Path
+    ) -> None:
+        second = _other_track(db, tmp_path, "rec-c", "Second")
+        third = _other_track(db, tmp_path, "rec-d", "Third")
+        client = _client()
+
+        two = list_releases(db, [track_id, second], client=client, lookup_cfg=CFG)
+        three = list_releases(
+            db, [track_id, second, third], client=client, lookup_cfg=CFG
+        )
+
+        assert two is not None and three is not None
+        assert [(c.number, c.release_id, c.marks) for c in two] == [
+            (1, PROMO_ID, ("not official",)),
+            (2, SINGLE_ID, ("earliest",)),  # the Earliest release of both
+            (3, REPRESS_ID, ()),
+        ]
+        assert [(c.number, c.release_id, c.marks) for c in three] == [
+            (1, PROMO_ID, ("not official",)),
+            (2, REPRESS_ID, ()),
+        ]
+
+    def test_a_mark_shows_only_when_it_holds_for_every_track(
+        self, db: sqlite3.Connection, track_id: int, tmp_path: Path
+    ) -> None:
+        # The second Track's Earliest release is shared; the first's (the single)
+        # is not.
+        second = _other_track(db, tmp_path, "rec-c", "Second")
+        client = _client(
+            recordings={
+                "rec-a": _entry("rec-a", _UNDATED, _REPRESS, _PROMO),
+                "rec-b": _entry("rec-b", _SINGLE, _REPRESS, _ALBUM),
+                "rec-c": _other("rec-c", "Second Track", _REPRESS, _ALBUM),
+            }
+        )
+
+        def marks(ids: list[int]) -> dict[str, tuple[str, ...]]:
+            listed = list_releases(db, ids, client=client, lookup_cfg=CFG)
+            assert listed is not None
+            return {c.release_id: c.marks for c in listed}
+
+        assert "earliest" in marks([second])[REPRESS_ID]
+        for ids in ([track_id, second], [second, track_id]):
+            assert marks(ids) == {REPRESS_ID: (), ALBUM_ID: ()}
+
+        pin_release(db, [second], REPRESS_ID, client=client, lookup_cfg=CFG)
+        assert marks([track_id, second])[REPRESS_ID] == ()
+        unpin_track(db, second)
+        pin_release(db, [track_id], REPRESS_ID, client=client, lookup_cfg=CFG)
+        assert marks([track_id, second])[REPRESS_ID] == ()
+        pin_release(db, [second], REPRESS_ID, client=client, lookup_cfg=CFG)
+        assert marks([track_id, second])[REPRESS_ID] == ("pinned",)
+
+
 class TestListReleases:
     def test_releases_are_listed_once_by_date_then_id(
         self, db: sqlite3.Connection, track_id: int
     ) -> None:
-        listed = list_releases(db, track_id, client=_client(), lookup_cfg=CFG)
+        listed = list_releases(db, [track_id], client=_client(), lookup_cfg=CFG)
 
         assert listed is not None
         assert [(c.number, c.release_id) for c in listed] == [
@@ -109,7 +189,7 @@ class TestListReleases:
             recordings={"rec-a": _entry("rec-a", _SINGLE, early)},
         )
 
-        listed = list_releases(db, track_id, client=client, lookup_cfg=CFG)
+        listed = list_releases(db, [track_id], client=client, lookup_cfg=CFG)
 
         assert listed is not None
         assert [c.release_id for c in listed] == [ELSEWHERE_ID, SINGLE_ID]
@@ -117,7 +197,7 @@ class TestListReleases:
     def test_a_row_carries_the_release_columns(
         self, db: sqlite3.Connection, track_id: int
     ) -> None:
-        listed = list_releases(db, track_id, client=_client(), lookup_cfg=CFG)
+        listed = list_releases(db, [track_id], client=_client(), lookup_cfg=CFG)
 
         assert listed is not None
         single, undated = listed[1], listed[4]
@@ -157,7 +237,7 @@ class TestListReleases:
             },
         )
 
-        listed = list_releases(db, track_id, client=client, lookup_cfg=CFG)
+        listed = list_releases(db, [track_id], client=client, lookup_cfg=CFG)
 
         assert listed is not None
         assert [(c.release_id, c.marks) for c in listed] == [
@@ -182,7 +262,7 @@ class TestListReleases:
             client = _client(mb_error=down)
 
         with pytest.raises(MBLookupError):
-            list_releases(db, track_id, client=client, lookup_cfg=CFG)
+            list_releases(db, [track_id], client=client, lookup_cfg=CFG)
 
     def test_a_failed_fingerprint_lookup_raises(
         self, db: sqlite3.Connection, track_id: int
@@ -191,7 +271,7 @@ class TestListReleases:
         cfg = LookupConfig(fingerprint_enabled=True)
 
         with pytest.raises(MBLookupError, match="acoustid down"):
-            list_releases(db, track_id, client=client, lookup_cfg=cfg)
+            list_releases(db, [track_id], client=client, lookup_cfg=cfg)
 
     def test_a_track_with_no_match_is_refused(
         self, db: sqlite3.Connection, track_id: int
@@ -199,7 +279,7 @@ class TestListReleases:
         with pytest.raises(
             CraterError, match=f"no MusicBrainz match for track {track_id}"
         ):
-            list_releases(db, track_id, client=StubClient(), lookup_cfg=CFG)
+            list_releases(db, [track_id], client=StubClient(), lookup_cfg=CFG)
 
     def test_a_missing_file_is_skipped(
         self, db: sqlite3.Connection, track_id: int, flac_with_tags: Path
@@ -207,8 +287,151 @@ class TestListReleases:
         flac_with_tags.unlink()
         client = _client()
 
-        assert list_releases(db, track_id, client=client, lookup_cfg=CFG) is None
+        assert list_releases(db, [track_id], client=client, lookup_cfg=CFG) is None
         assert client.search_calls == 0
+
+
+def _pins(db: sqlite3.Connection) -> list[tuple[int, str, int]]:
+    rows = db.execute("SELECT * FROM pin ORDER BY track_id").fetchall()
+    return [(r["track_id"], r["release_mbid"], r["grouped"]) for r in rows]
+
+
+class TestGroupPin:
+    @pytest.mark.parametrize(
+        "value",
+        ["2", SINGLE_ID, f"https://musicbrainz.org/release/{SINGLE_ID}"],
+        ids=["number", "id", "address"],
+    )
+    def test_every_named_track_is_pinned_as_a_group(
+        self, db: sqlite3.Connection, track_id: int, tmp_path: Path, value: str
+    ) -> None:
+        second = _other_track(db, tmp_path, "rec-c", "Second")
+
+        pinned = pin_release(
+            db, [track_id, second], value, client=_client(), lookup_cfg=CFG
+        )
+
+        assert pinned is not None
+        assert (pinned.number, pinned.release_id) == (2, SINGLE_ID)
+        assert pinned.marks == ("earliest", "pinned")
+        assert _pins(db) == [(track_id, SINGLE_ID, 1), (second, SINGLE_ID, 1)]
+
+    def test_a_release_lacking_some_tracks_names_them_and_stores_nothing(
+        self, db: sqlite3.Connection, track_id: int, tmp_path: Path
+    ) -> None:
+        second = _other_track(db, tmp_path, "rec-c", "Second")
+        third = _other_track(db, tmp_path, "rec-d", "Third")
+
+        with pytest.raises(CraterError) as refused:
+            pin_release(
+                db,
+                [track_id, second, third],
+                ALBUM_ID,
+                client=_client(),
+                lookup_cfg=CFG,
+            )
+
+        assert str(refused.value) == (
+            f"release {ALBUM_ID} does not carry the recording of track {second}"
+        )
+        assert _pins(db) == []
+
+    @pytest.mark.parametrize(
+        ("recording_id", "value", "message"),
+        [
+            ("rec-c", "4", "no release 4 in the list for tracks {0}, {1} (1 to 3)"),
+            ("rec-e", "1", "no release carries the recording of tracks {0}, {1}"),
+            ("rec-x", "1", "no MusicBrainz match for track {1}"),
+        ],
+        ids=["number-outside-the-list", "empty-shared-list", "no-match"],
+    )
+    def test_a_group_pin_refused_otherwise_stores_nothing(
+        self,
+        db: sqlite3.Connection,
+        track_id: int,
+        tmp_path: Path,
+        recording_id: str,
+        value: str,
+        message: str,
+    ) -> None:
+        second = _other_track(db, tmp_path, recording_id, "Second")
+        if recording_id == "rec-x":
+            # An untrusted ID makes the Track searched, and the search finds nothing.
+            TrackRepo(db).set_mb_confidence(second, 0.1)
+            SourceCacheRepo(db).put("mb-search-100", "test artist|second", [])
+
+        with pytest.raises(CraterError) as refused:
+            pin_release(db, [track_id, second], value, client=_client(), lookup_cfg=CFG)
+
+        assert str(refused.value) == message.format(track_id, second)
+        assert _pins(db) == []
+
+    def test_a_failed_request_for_any_track_stores_nothing(
+        self, db: sqlite3.Connection, track_id: int, tmp_path: Path
+    ) -> None:
+        pin_release(db, [track_id], "2", client=_client(), lookup_cfg=CFG)
+        second = _other_track(db, tmp_path, "rec-c", "Second")
+
+        with pytest.raises(MBLookupError):
+            pin_release(
+                db,
+                [track_id, second],
+                "3",
+                client=_client(mb_error=MBLookupError("mb down")),
+                lookup_cfg=CFG,
+            )
+
+        assert _pins(db) == [(track_id, SINGLE_ID, 0)]
+
+    def test_a_missing_file_is_skipped_and_the_rest_are_pinned_as_a_group(
+        self,
+        db: sqlite3.Connection,
+        track_id: int,
+        tmp_path: Path,
+        flac_with_tags: Path,
+    ) -> None:
+        second = _other_track(db, tmp_path, "rec-c", "Second")
+        third = _other_track(db, tmp_path, "rec-d", "Third")
+        flac_with_tags.unlink()
+        ids = [track_id, second, third]
+
+        listed = list_releases(db, ids, client=_client(), lookup_cfg=CFG)
+        pinned = pin_release(db, ids, REPRESS_ID, client=_client(), lookup_cfg=CFG)
+
+        assert listed is not None
+        assert [c.release_id for c in listed] == [PROMO_ID, REPRESS_ID]
+        assert pinned is not None and pinned.release_id == REPRESS_ID
+        assert _pins(db) == [(second, REPRESS_ID, 1), (third, REPRESS_ID, 1)]
+
+    def test_every_missing_file_pins_nothing(
+        self,
+        db: sqlite3.Connection,
+        track_id: int,
+        tmp_path: Path,
+        flac_with_tags: Path,
+    ) -> None:
+        flac_with_tags.unlink()
+
+        assert (
+            pin_release(db, [track_id, track_id], "1", client=_client(), lookup_cfg=CFG)
+            is None
+        )
+        assert _pins(db) == []
+
+    def test_a_track_named_twice_counts_once(
+        self, db: sqlite3.Connection, track_id: int
+    ) -> None:
+        twice = list_releases(
+            db, [track_id, track_id], client=_client(), lookup_cfg=CFG
+        )
+        once = list_releases(db, [track_id], client=_client(), lookup_cfg=CFG)
+        pinned = pin_release(
+            db, [track_id, track_id], "3", client=_client(), lookup_cfg=CFG
+        )
+
+        assert twice == once
+        assert pinned is not None and pinned.release_id == REPRESS_ID
+        assert _pins(db) == [(track_id, REPRESS_ID, 0)]
 
 
 class TestPinTable:
@@ -226,7 +449,7 @@ class TestPinTable:
     ) -> None:
         start = int(time.time())
 
-        pin_release(db, track_id, "3", client=_client(), lookup_cfg=CFG)
+        pin_release(db, [track_id], "3", client=_client(), lookup_cfg=CFG)
 
         row = db.execute("SELECT * FROM pin").fetchone()
         assert (row["track_id"], row["release_mbid"], row["grouped"]) == (
@@ -238,7 +461,7 @@ class TestPinTable:
 
 
 def _marks(db: sqlite3.Connection, track_id: int) -> dict[str, tuple[str, ...]]:
-    listed = list_releases(db, track_id, client=_client(), lookup_cfg=CFG)
+    listed = list_releases(db, [track_id], client=_client(), lookup_cfg=CFG)
     assert listed is not None
     return {c.release_id: c.marks for c in listed}
 
@@ -268,7 +491,7 @@ class TestPin:
     def test_a_release_is_pinned_by_number_id_or_address(
         self, db: sqlite3.Connection, track_id: int, value: str
     ) -> None:
-        pinned = pin_release(db, track_id, value, client=_client(), lookup_cfg=CFG)
+        pinned = pin_release(db, [track_id], value, client=_client(), lookup_cfg=CFG)
 
         assert pinned is not None
         assert (pinned.number, pinned.release_id) == (3, REPRESS_ID)
@@ -295,7 +518,7 @@ class TestPin:
         self, db: sqlite3.Connection, track_id: int, value: str, message: str
     ) -> None:
         with pytest.raises(CraterError, match=message):
-            pin_release(db, track_id, value, client=_client(), lookup_cfg=CFG)
+            pin_release(db, [track_id], value, client=_client(), lookup_cfg=CFG)
 
         assert all("pinned" not in m for m in _marks(db, track_id).values())
 
@@ -313,7 +536,7 @@ class TestPin:
             recordings={"rec-a": _entry("rec-a", hexed)},
         )
 
-        pin_release(db, track_id, value, client=client, lookup_cfg=CFG)
+        pin_release(db, [track_id], value, client=client, lookup_cfg=CFG)
 
         row = db.execute("SELECT release_mbid FROM pin").fetchone()
         assert row["release_mbid"] == HEX_ID
@@ -330,15 +553,15 @@ class TestPin:
         with pytest.raises(
             CraterError, match=f"no release carries the recording of track {track_id}"
         ):
-            pin_release(db, track_id, value, client=client, lookup_cfg=CFG)
+            pin_release(db, [track_id], value, client=client, lookup_cfg=CFG)
 
         assert db.execute("SELECT count(*) FROM pin").fetchone()[0] == 0
 
     def test_a_new_pin_replaces_the_old_one(
         self, db: sqlite3.Connection, track_id: int
     ) -> None:
-        pin_release(db, track_id, "3", client=_client(), lookup_cfg=CFG)
-        pin_release(db, track_id, ALBUM_ID, client=_client(), lookup_cfg=CFG)
+        pin_release(db, [track_id], "3", client=_client(), lookup_cfg=CFG)
+        pin_release(db, [track_id], ALBUM_ID, client=_client(), lookup_cfg=CFG)
 
         marks = _marks(db, track_id)
         assert marks[REPRESS_ID] == ()
@@ -350,7 +573,9 @@ class TestPin:
         held = flac_with_tags.read_bytes()
         flac_with_tags.unlink()
 
-        assert pin_release(db, track_id, "3", client=_client(), lookup_cfg=CFG) is None
+        assert (
+            pin_release(db, [track_id], "3", client=_client(), lookup_cfg=CFG) is None
+        )
 
         flac_with_tags.write_bytes(held)
         assert all("pinned" not in m for m in _marks(db, track_id).values())
@@ -360,7 +585,7 @@ class TestPin:
     ) -> None:
         before = flac_with_tags.read_bytes()
 
-        pin_release(db, track_id, "3", client=_client(), lookup_cfg=CFG)
+        pin_release(db, [track_id], "3", client=_client(), lookup_cfg=CFG)
 
         assert flac_with_tags.read_bytes() == before
         assert db.execute("SELECT count(*) FROM change").fetchone()[0] == 0
@@ -369,7 +594,7 @@ class TestPin:
 
 class TestUnpin:
     def test_unpin_clears_the_pin(self, db: sqlite3.Connection, track_id: int) -> None:
-        pin_release(db, track_id, "3", client=_client(), lookup_cfg=CFG)
+        pin_release(db, [track_id], "3", client=_client(), lookup_cfg=CFG)
 
         assert unpin_track(db, track_id) is True
         assert all("pinned" not in m for m in _marks(db, track_id).values())
@@ -379,10 +604,19 @@ class TestUnpin:
     ) -> None:
         assert unpin_track(db, track_id) is False
 
+    def test_unpinning_one_track_of_a_group_leaves_the_others_grouped(
+        self, db: sqlite3.Connection, track_id: int, tmp_path: Path
+    ) -> None:
+        second = _other_track(db, tmp_path, "rec-c", "Second")
+        pin_release(db, [track_id, second], "2", client=_client(), lookup_cfg=CFG)
+
+        assert unpin_track(db, track_id) is True
+        assert _pins(db) == [(second, SINGLE_ID, 1)]
+
     def test_unpin_needs_no_file(
         self, db: sqlite3.Connection, track_id: int, flac_with_tags: Path
     ) -> None:
-        pin_release(db, track_id, "3", client=_client(), lookup_cfg=CFG)
+        pin_release(db, [track_id], "3", client=_client(), lookup_cfg=CFG)
         flac_with_tags.unlink()
 
         assert unpin_track(db, track_id) is True
@@ -393,7 +627,7 @@ class TestDiffAfterPin:
         self, db: sqlite3.Connection, track_id: int, flac_with_tags: Path
     ) -> None:
         client = _client()
-        pin_release(db, track_id, REPRESS_ID, client=client, lookup_cfg=CFG)
+        pin_release(db, [track_id], REPRESS_ID, client=client, lookup_cfg=CFG)
 
         [diff] = generate_diff(db, [flac_with_tags], client=client, lookup_cfg=CFG)
 
@@ -414,7 +648,7 @@ class TestDiffAfterPin:
         self, db: sqlite3.Connection, track_id: int, flac_with_tags: Path
     ) -> None:
         client = _client()
-        pin_release(db, track_id, PROMO_ID, client=client, lookup_cfg=CFG)
+        pin_release(db, [track_id], PROMO_ID, client=client, lookup_cfg=CFG)
 
         [diff] = generate_diff(db, [flac_with_tags], client=client, lookup_cfg=CFG)
 
@@ -426,7 +660,7 @@ class TestDiffAfterPin:
     def test_a_pinned_release_no_longer_listed_proposes_no_release(
         self, db: sqlite3.Connection, track_id: int, flac_with_tags: Path
     ) -> None:
-        pin_release(db, track_id, ALBUM_ID, client=_client(), lookup_cfg=CFG)
+        pin_release(db, [track_id], ALBUM_ID, client=_client(), lookup_cfg=CFG)
         # MusicBrainz moves the album off this Recording.
         SourceCacheRepo(db).delete("mb-recording-rels", "rec-b")
         client = _client(
@@ -444,6 +678,216 @@ class TestDiffAfterPin:
         assert diff.after["earliest_mbid"] == SINGLE_ID
         assert "release: pinned release not found" in diff.notes
         assert "release: no official release" not in diff.notes
+
+
+def _track_list(*media: list[tuple[int, str, int | None]]) -> dict:
+    """The single's track list: per medium, (position, recording ID, length in
+    ms) for each track."""
+    return {
+        "id": SINGLE_ID,
+        "title": "Bright Single",
+        "artist-credit": [
+            {"name": "Nimbus Choir", "joinphrase": " & "},
+            {"name": "Halyard Band"},
+        ],
+        "media": [
+            {
+                "position": disc,
+                "format": "CD",
+                "tracks": [
+                    {
+                        "position": position,
+                        "number": str(position),
+                        "length": length,
+                        "recording": {"id": recording_id, "length": None},
+                    }
+                    for position, recording_id, length in tracks
+                ],
+            }
+            for disc, tracks in enumerate(media, 1)
+        ],
+    }
+
+
+# The fixture FLAC is 1 s long; rec-b carries the single, rec-a is matched.
+_SINGLE_TRACKS = _track_list([(1, "rec-z", 1000)], [(5, "rec-b", 1000)])
+
+
+def _group_diff(
+    db: sqlite3.Connection,
+    track_id: int,
+    tmp_path: Path,
+    path: Path,
+    track_list: dict = _SINGLE_TRACKS,
+) -> tuple[dict[str, str | None], StubClient]:
+    """Pin the Track and another to the single as a group; diff the Track."""
+    client = _client(releases={SINGLE_ID: track_list})
+    second = _other_track(db, tmp_path, "rec-c", "Second")
+    pin_release(db, [track_id, second], SINGLE_ID, client=client, lookup_cfg=CFG)
+    [diff] = generate_diff(db, [path], client=client, lookup_cfg=CFG)
+    return diff.after, client
+
+
+class TestDiffAfterGroupPin:
+    def test_the_release_supplies_track_number_disc_number_and_album_artist(
+        self,
+        db: sqlite3.Connection,
+        track_id: int,
+        tmp_path: Path,
+        flac_with_tags: Path,
+    ) -> None:
+        after, _ = _group_diff(db, track_id, tmp_path, flac_with_tags)
+
+        assert (after["track_no"], after["disc_no"], after["album_artist"]) == (
+            "5",
+            "2",
+            "Nimbus Choir & Halyard Band",
+        )
+
+    @pytest.mark.parametrize("pinned", [False, True], ids=["unpinned", "plain-pin"])
+    def test_a_track_not_group_pinned_gets_none_of_the_three_and_no_request(
+        self,
+        db: sqlite3.Connection,
+        track_id: int,
+        flac_with_tags: Path,
+        pinned: bool,
+    ) -> None:
+        client = _client(releases={SINGLE_ID: _SINGLE_TRACKS})
+        if pinned:
+            pin_release(db, [track_id], SINGLE_ID, client=client, lookup_cfg=CFG)
+
+        [diff] = generate_diff(db, [flac_with_tags], client=client, lookup_cfg=CFG)
+
+        assert diff.after["release_mbid"] == SINGLE_ID
+        assert (
+            diff.after["track_no"],
+            diff.after["disc_no"],
+            diff.after["album_artist"],
+        ) == ("3", None, None)
+        assert client.release_calls == 0
+
+    @pytest.mark.parametrize(
+        ("lengths", "expected"),
+        # None within 3 s proposes neither number: the file keeps its own.
+        [((5000, 2000, 1500), ("4", "2")), ((5000, 9000, 4500), ("3", None))],
+        ids=["first-within-3s", "none-within-3s"],
+    )
+    def test_a_recording_twice_on_the_release_takes_the_first_within_3_s(
+        self,
+        db: sqlite3.Connection,
+        track_id: int,
+        tmp_path: Path,
+        flac_with_tags: Path,
+        lengths: tuple[int, int, int],
+        expected: tuple[str | None, str | None],
+    ) -> None:
+        first, second, third = lengths
+        track_list = _track_list(
+            [(1, "rec-b", first)], [(4, "rec-a", second), (6, "rec-b", third)]
+        )
+
+        after, _ = _group_diff(db, track_id, tmp_path, flac_with_tags, track_list)
+
+        assert (after["track_no"], after["disc_no"]) == expected
+        assert after["album_artist"] == "Nimbus Choir & Halyard Band"
+
+    def test_a_track_with_no_length_takes_its_recordings_length(
+        self,
+        db: sqlite3.Connection,
+        track_id: int,
+        tmp_path: Path,
+        flac_with_tags: Path,
+    ) -> None:
+        track_list = _track_list([(1, "rec-b", 9000), (2, "rec-b", None)])
+        track_list["media"][0]["tracks"][1]["recording"]["length"] = 1000
+
+        after, _ = _group_diff(db, track_id, tmp_path, flac_with_tags, track_list)
+
+        assert (after["track_no"], after["disc_no"]) == ("2", "1")
+
+    def test_a_duplicate_with_no_length_is_passed_over(
+        self,
+        db: sqlite3.Connection,
+        track_id: int,
+        tmp_path: Path,
+        flac_with_tags: Path,
+    ) -> None:
+        track_list = _track_list([(1, "rec-b", None), (2, "rec-b", 1000)])
+
+        after, _ = _group_diff(db, track_id, tmp_path, flac_with_tags, track_list)
+
+        assert (after["track_no"], after["disc_no"]) == ("2", "1")
+
+    def test_the_track_number_is_the_position_not_the_printed_number(
+        self,
+        db: sqlite3.Connection,
+        track_id: int,
+        tmp_path: Path,
+        flac_with_tags: Path,
+    ) -> None:
+        track_list = _track_list([(2, "rec-b", 1000)])
+        track_list["media"][0]["tracks"][0]["number"] = "A2"
+
+        after, _ = _group_diff(db, track_id, tmp_path, flac_with_tags, track_list)
+
+        assert after["track_no"] == "2"
+
+    def test_a_group_pinned_release_no_longer_listed_proposes_none_of_the_three(
+        self,
+        db: sqlite3.Connection,
+        track_id: int,
+        tmp_path: Path,
+        flac_with_tags: Path,
+    ) -> None:
+        second = _other_track(db, tmp_path, "rec-c", "Second")
+        pin_release(db, [track_id, second], SINGLE_ID, client=_client(), lookup_cfg=CFG)
+        # MusicBrainz moves the single off this Recording.
+        SourceCacheRepo(db).delete("mb-recording-rels", "rec-b")
+        client = _client(
+            recordings={
+                "rec-a": _entry("rec-a", _UNDATED, _REPRESS, _PROMO),
+                "rec-b": _entry("rec-b", _REPRESS, _ALBUM),
+            },
+            releases={SINGLE_ID: _SINGLE_TRACKS},
+        )
+
+        [diff] = generate_diff(db, [flac_with_tags], client=client, lookup_cfg=CFG)
+
+        assert "release: pinned release not found" in diff.notes
+        assert (
+            diff.after["track_no"],
+            diff.after["disc_no"],
+            diff.after["album_artist"],
+        ) == ("3", None, None)
+        assert client.release_calls == 0
+
+    def test_the_track_list_is_cached(
+        self,
+        db: sqlite3.Connection,
+        track_id: int,
+        tmp_path: Path,
+        flac_with_tags: Path,
+    ) -> None:
+        _, client = _group_diff(db, track_id, tmp_path, flac_with_tags)
+
+        [again] = generate_diff(db, [flac_with_tags], client=client, lookup_cfg=CFG)
+
+        assert client.release_calls == 1
+        assert again.after["track_no"] == "5"
+
+    def test_a_failed_release_request_skips_the_track(
+        self,
+        db: sqlite3.Connection,
+        track_id: int,
+        tmp_path: Path,
+        flac_with_tags: Path,
+    ) -> None:
+        second = _other_track(db, tmp_path, "rec-c", "Second")
+        client = _client()  # no track list: every release request fails
+        pin_release(db, [track_id, second], SINGLE_ID, client=client, lookup_cfg=CFG)
+
+        assert generate_diff(db, [flac_with_tags], client=client, lookup_cfg=CFG) == []
+        assert client.release_calls == 1
 
 
 def _dated_file(path: Path) -> Path:
@@ -481,7 +925,7 @@ class TestDateFromOneRelease:
         )
         generate_diff(db, [path])
         track_id = _track_id(db, path)
-        pin_release(db, track_id, ELSEWHERE_ID, client=client, lookup_cfg=CFG)
+        pin_release(db, [track_id], ELSEWHERE_ID, client=client, lookup_cfg=CFG)
 
         [diff] = generate_diff(db, [path], client=client, lookup_cfg=CFG)
         csv = tmp_path / "diff.csv"
@@ -517,6 +961,73 @@ class TestDateFromOneRelease:
         assert _file_date(path) == "2002-03-04"
 
 
+def _numbered_file(path: Path) -> Path:
+    """The fixture artist and title on track 3 of disc 1 by Old Artist."""
+    if path.suffix == ".flac":
+        return _write_silent_flac(
+            path,
+            {
+                "artist": "Test Artist",
+                "title": "Test Track",
+                "tracknumber": "3",
+                "discnumber": "1",
+                "albumartist": "Old Artist",
+            },
+        )
+    _write_silent_mp3(
+        path, {"artist": "Test Artist", "title": "Test Track", "tracknumber": "3"}
+    )
+    audio = mutagen.mp3.MP3(path)
+    assert audio.tags is not None
+    audio.tags.add(mutagen.id3.TPOS(encoding=3, text=["1"]))
+    audio.tags.add(mutagen.id3.TPE2(encoding=3, text=["Old Artist"]))
+    audio.save()
+    return path
+
+
+def _file_numbers(path: Path) -> tuple[str, str, str]:
+    """Track number, disc number and album artist, as the file holds them."""
+    if path.suffix == ".flac":
+        tags = mutagen.flac.FLAC(path)
+        return (tags["tracknumber"][0], tags["discnumber"][0], tags["albumartist"][0])
+    tags = mutagen.mp3.MP3(path)
+    return (str(tags["TRCK"]), str(tags["TPOS"]), str(tags["TPE2"]))
+
+
+class TestGroupPinAcrossApply:
+    @pytest.mark.parametrize("name", ["grouped.flac", "grouped.mp3"])
+    def test_the_three_fields_are_written_and_revert_restores_them(
+        self, db: sqlite3.Connection, tmp_path: Path, name: str
+    ) -> None:
+        path = _numbered_file(tmp_path / name)
+        duration = mutagen.File(path).info.length
+        client = _client(
+            search_matches=[_search_match(recording_id="rec-a", duration_s=duration)],
+            recordings={
+                "rec-a": _entry("rec-a", _SINGLE),
+                "rec-c": _other("rec-c", "Second Track", _SINGLE),
+            },
+            releases={
+                SINGLE_ID: _track_list([(1, "rec-z", None)], [(5, "rec-a", None)])
+            },
+        )
+        generate_diff(db, [path])
+        track_id = _track_id(db, path)
+        second = _other_track(db, tmp_path, "rec-c", "Second")
+        pin_release(db, [track_id, second], "1", client=client, lookup_cfg=CFG)
+
+        [diff] = generate_diff(db, [path], client=client, lookup_cfg=CFG)
+        csv = tmp_path / "diff.csv"
+        write_diff_csv([diff], csv)
+        applied = apply_diff(db, csv)
+
+        assert _file_numbers(path) == ("5", "2", "Nimbus Choir & Halyard Band")
+
+        revert_batch(db, applied.batch_id)
+
+        assert _file_numbers(path) == ("3", "1", "Old Artist")
+
+
 def _apply(db: sqlite3.Connection, path: Path, tmp_path: Path, name: str) -> str:
     """Diff and apply `path`; returns the album written."""
     [diff] = generate_diff(db, [path], client=_client(), lookup_cfg=CFG)
@@ -539,7 +1050,7 @@ class TestPinAcrossApplies:
         assert _apply(db, flac_with_tags, tmp_path, "first") == "Bright Single"
         assert generate_diff(db, [flac_with_tags], client=_client()) == []
 
-        pin_release(db, track_id, ALBUM_ID, client=_client(), lookup_cfg=CFG)
+        pin_release(db, [track_id], ALBUM_ID, client=_client(), lookup_cfg=CFG)
         assert _apply(db, flac_with_tags, tmp_path, "pinned") == "Vague Album"
         assert _marks(db, track_id)[ALBUM_ID] == ("pinned",)  # survives the apply
 
@@ -562,7 +1073,7 @@ class TestPinAcrossApplies:
     def test_forgetting_a_track_removes_its_pin(
         self, db: sqlite3.Connection, track_id: int
     ) -> None:
-        pin_release(db, track_id, "3", client=_client(), lookup_cfg=CFG)
+        pin_release(db, [track_id], "3", client=_client(), lookup_cfg=CFG)
 
         forget_track(db, track_id)
 

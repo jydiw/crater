@@ -16,6 +16,8 @@ Flow per track:
      credit, the lowest-ID pooled entry with one supplies it. A failed pool
      request skips the Track. A pinned Track takes its Pinned release in place
      of the Earliest release, and no Release when the pin is no longer listed.
+     A group-pinned Track also takes its track number, disc number and album
+     artist from the Pinned release's track list (cache-first).
      With no official Release only the Recording's fields are proposed and the
      notes say so. When not identified: no MB tags, and the enrichers and art
      sources carry the diff on their own.
@@ -97,6 +99,7 @@ MB_RECORDING_CACHE = "mb-recording-rels"
 # Searches cached under "mb-search" asked for 10 hits, too few to reach a
 # length-matching hit ranked low by a differing credit; a new name makes them miss.
 MB_SEARCH_CACHE = "mb-search-100"
+MB_RELEASE_CACHE = "mb-release"
 
 
 @dataclass
@@ -122,6 +125,7 @@ class MbClient(Protocol):
     def search_recording(self, artist: str, title: str) -> list[RecordingMatch]: ...
     def fingerprint_and_lookup(self, path: Path) -> list[AcoustIdMatch]: ...
     def get_recording(self, recording_mbid: str) -> dict[str, Any]: ...
+    def get_release(self, release_mbid: str) -> dict[str, Any]: ...
 
 
 @dataclass
@@ -237,6 +241,15 @@ class RealMbClient:
             if not batch or (count is not None and len(releases) >= count):
                 break
         return {**recording, "releases": releases}
+
+    def get_release(self, release_mbid: str) -> dict[str, Any]:
+        """The Release's track list and artist credit, in MB's JSON shape."""
+        release = self._get(
+            f"{MB_WS}/release/{release_mbid}?inc=recordings+artist-credits&fmt=json"
+        )
+        if not isinstance(release.get("media"), list):
+            raise MBLookupError("MusicBrainz release lookup: no media list")
+        return release
 
     def _get(self, url: str) -> dict[str, Any]:
         for _ in range(MB_ATTEMPTS):
@@ -398,6 +411,54 @@ def _cached_recording(
     return payload
 
 
+def _cached_release(
+    conn: sqlite3.Connection, client: MbClient, release_mbid: str
+) -> dict[str, Any]:
+    """The Release's track list and artist credit, cache-first. Raises
+    MBLookupError."""
+    cache = SourceCacheRepo(conn)
+    payload = cache.get(MB_RELEASE_CACHE, release_mbid)
+    if payload is None:
+        payload = client.get_release(release_mbid)
+        cache.put(MB_RELEASE_CACHE, release_mbid, payload)
+    assert isinstance(payload, dict)  # the cache is shared with list-shaped sources
+    return payload
+
+
+def _release_position(
+    release: dict[str, Any], recording_ids: set[str], duration_s: float | None
+) -> dict[str, str | None]:
+    """Album artist, track and disc number from the Release's track list. With
+    the Recording on it more than once, the first entry within 3 s of the file."""
+    entries = [
+        (medium, track)
+        for medium in release["media"]
+        for track in medium.get("tracks") or []
+        if (track.get("recording") or {}).get("id") in recording_ids
+    ]
+    if len(entries) > 1:
+        entries = [
+            (medium, track)
+            for medium, track in entries
+            if duration_close(duration_s, _length_s(track)) is True
+        ]
+    medium, track = entries[0] if entries else ({}, {})
+    return {
+        "album_artist": artist_credit_join(release.get("artist-credit") or []) or None,
+        "track_no": _number(track.get("position")),
+        "disc_no": _number(medium.get("position")),
+    }
+
+
+def _length_s(track: dict[str, Any]) -> float | None:
+    length = track.get("length") or (track.get("recording") or {}).get("length")
+    return None if length is None else length / 1000
+
+
+def _number(value: int | None) -> str | None:
+    return None if value is None else str(value)
+
+
 def _pooled_entries(
     conn: sqlite3.Connection,
     client: MbClient,
@@ -540,7 +601,8 @@ def lookup_track(
         return None
 
     identity = _resolve_identity(conn, client, track_row, lookup_cfg)
-    pinned_id = PinRepo(conn).get(track_id)
+    pin = PinRepo(conn).get(track_id)
+    pinned_id = None if pin is None else pin["release_mbid"]
 
     # An unidentified track still gets enriched and staged: this library is
     # mostly extended mixes, which MB largely doesn't catalog, but Deezer,
@@ -567,6 +629,13 @@ def lookup_track(
         mb_tags = payload_to_tags(payload, release, earliest_mbid=earliest_mbid)
         if mb_tags["remixer"] is None:
             mb_tags["remixer"] = _pooled_remixer(found.pool)
+        if release is not None and pin is not None and pin["grouped"]:
+            try:
+                track_list = _cached_release(conn, client, release["id"])
+            except MBLookupError:
+                return None
+            pooled_ids = {entry_id for entry_id, _ in found.pool}
+            mb_tags |= _release_position(track_list, pooled_ids, duration_s)
 
     before = _current_str_dict(path)
     if mb_title := mb_tags.get("title"):

@@ -437,6 +437,23 @@ class TestCliPins:
         assert result.exit_code == 3
         assert "error: mb down" in result.stderr
 
+        # Several Tracks: only the Releases that carry every one.
+        second = pins._other_track(db, tmp_path, "rec-c", "Second")
+        monkeypatch.setattr("crater.cli.RealMbClient", lambda **kw: pins._client())
+        shared = cli("tags", "releases", str(track_id), str(second))
+
+        assert shared.exit_code == 0
+        assert shared.stdout.splitlines() == [
+            "#  date        format  label           catalog  type    status     country"
+            "  title                  release                               marks",
+            "1  2001-01-01  CD      —               —        Single  Promotion  GB     "
+            f"  Promo Cut              {pins.PROMO_ID}  not official",
+            "2  2002-03-04  CD      Nimbus Records  NIM-001  Single  Official   GB     "
+            f"  Bright Single          {pins.SINGLE_ID}  earliest",
+            "3  2002-03-04  CD      Halyard         HAL-9    Single  Official   GB     "
+            f"  Bright Single Repress  {pins.REPRESS_ID}",
+        ]
+
     def test_pin_prints_the_resolved_release(
         self,
         cli: Callable[..., Result],
@@ -489,11 +506,55 @@ class TestCliPins:
         assert failed.exit_code == 3
         assert failed.stderr == "error: mb down\n"
 
+        # A group pin.
+        second = pins._other_track(db, tmp_path, "rec-c", "Second")
+        monkeypatch.setattr("crater.cli.RealMbClient", lambda **kw: pins._client())
+        group = cli("tags", "pin", "2", str(track_id), str(second))
+
+        assert group.exit_code == 0
+        assert group.stdout.splitlines() == [
+            "#  date        format  label           catalog  type    status    country"
+            "  title          release                               marks",
+            "2  2002-03-04  CD      Nimbus Records  NIM-001  Single  Official  GB     "
+            f"  Bright Single  {pins.SINGLE_ID}  earliest, pinned",
+            f"pinned tracks {track_id}, {second} as a group.",
+        ]
+
         flac_with_tags.unlink()
         skipped = cli("tags", "pin", "2", str(track_id))
 
         assert skipped.exit_code == 0
         assert skipped.stderr == f"skipped {flac_with_tags} — file not found\n"
+
+        # A missing file among several: the rest are pinned, still as a group.
+        rest = cli("tags", "pin", "3", str(track_id), str(second))
+
+        assert rest.exit_code == 0
+        assert rest.stderr == f"skipped {flac_with_tags} — file not found\n"
+        assert rest.stdout.splitlines()[-1] == f"pinned track {second} as a group."
+
+    def test_a_group_pin_refused_for_one_track_pins_none(
+        self,
+        cli: Callable[..., Result],
+        db: sqlite3.Connection,
+        track_id: int,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr("crater.cli.RealMbClient", lambda **kw: pins._client())
+        second = pins._other_track(db, tmp_path, "rec-c", "Second")
+        third = pins._other_track(db, tmp_path, "rec-d", "Third")
+
+        refused = cli(
+            "tags", "pin", pins.ALBUM_ID, str(track_id), str(second), str(third)
+        )
+
+        assert refused.exit_code == 1
+        assert refused.stderr.endswith(
+            f"error: release {pins.ALBUM_ID} does not carry the recording"
+            f" of track {second}\n"
+        )
+        assert db.execute("SELECT count(*) FROM pin").fetchone()[0] == 0
 
     def test_unpin_clears_each_named_track(
         self,
@@ -506,7 +567,7 @@ class TestCliPins:
         other = _write_silent_flac(tmp_path / "other.flac", {"title": "Other"})
         generate_diff(db, [other])
         other_id = track_id + 1
-        pin_release(db, track_id, "3", client=pins._client(), lookup_cfg=pins.CFG)
+        pin_release(db, [track_id], "3", client=pins._client(), lookup_cfg=pins.CFG)
 
         unknown = cli("tags", "unpin", str(track_id), "999")
         result = cli("tags", "unpin", str(flac_with_tags), str(other_id))

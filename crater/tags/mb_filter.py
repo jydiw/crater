@@ -140,8 +140,8 @@ def payload_to_tags(
     """Map the recording+release pair to our taggable-field dict.
 
     Only returns fields we can confidently derive from MB. Track number, disc
-    number, album artist, genre, key, and bpm are never proposed here — the
-    file's existing values win.
+    number, album artist, genre, key, and bpm are never proposed here — only a
+    group-pinned Track's Release replaces the file's values for the first three.
     Without a release only the Recording's own fields are proposed.
     """
     release = release or {}

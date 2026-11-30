@@ -63,7 +63,7 @@ DEFAULT_FIELD_SOURCES: dict[str, tuple[str, ...]] = {
     "release_year": ("musicbrainz",),
     "release_month": ("musicbrainz",),
     "release_day": ("musicbrainz",),
-    "track_no": (),
+    "track_no": ("musicbrainz",),
     "disc_no": ("musicbrainz",),
     "genre": ("deezer", "itunes", "musicbrainz"),
     "label": ("musicbrainz",),
