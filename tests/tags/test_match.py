@@ -11,6 +11,7 @@ from crater.tags.match import (
     drop_featuring_from_title,
     duration_close,
     house_style_title,
+    is_reissue,
     normalize,
     strip_mix_suffix,
     text_match_ok,
@@ -314,3 +315,46 @@ class TestHouseStyleTitle:
         self, source: str, current: str | None, expected: str
     ) -> None:
         assert house_style_title(source, current) == expected
+
+
+class TestIsReissue:
+    @pytest.mark.parametrize(
+        "title,album",
+        [
+            ("Glass Tide (Remaster)", None),
+            ("Glass Tide (Remastered)", None),
+            ("Glass Tide (Reissue)", None),
+            ("Glass Tide (Re-Issue)", None),
+            ("Glass Tide (Rerelease)", None),
+            ("Glass Tide (Re-Release)", None),
+            ("Glass Tide (Anniversary Mix)", None),
+            ("Glass Tide (2009 REMASTER)", None),
+            ("Glass Tide (rEmAsTeReD)", None),
+            ("Glass Tide", "Low Harbour [Re-Issue]"),
+            ("Glass Tide", "Low Harbour (20th-Anniversary Edition)"),
+            (None, "Low Harbour Remastered"),
+        ],
+    )
+    def test_a_whole_word_in_the_title_or_album_matches(
+        self, title: str | None, album: str | None
+    ) -> None:
+        assert is_reissue(title, album)
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "Glass Tide (Remasters)",
+            "Remastering Sessions",
+            "Re-Released Cuts",
+            "Anniversaries",
+            "Reissued",
+            "Unremastered",
+            "Glass Tide",
+            "",
+        ],
+    )
+    def test_a_longer_word_or_no_word_does_not_match(self, text: str) -> None:
+        assert not is_reissue(text, text)
+
+    def test_no_title_and_no_album_does_not_match(self) -> None:
+        assert not is_reissue(None, None)

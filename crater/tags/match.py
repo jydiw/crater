@@ -75,6 +75,10 @@ _HOUSE_STYLE_WORDS = frozenset(
 _BRACKET_GROUP_RE = re.compile(r"[(\[][^()\[\]]*[)\]]")
 _WORD_RE = re.compile(r"\w+(?:-\w+)*")
 _ORIGINAL_MIX_RE = re.compile(r"[(\[]original mix[)\]]\s*$", re.IGNORECASE)
+_REISSUE_RE = re.compile(
+    r"\b(?:remaster|remastered|reissue|re-issue|rerelease|re-release|anniversary)\b",
+    re.IGNORECASE,
+)
 
 
 def normalize(s: str) -> str:
@@ -190,3 +194,9 @@ def house_style_title(source: str, current: str | None) -> str:
     ):
         return f"{styled} (Original Mix)"
     return styled
+
+
+def is_reissue(title: str | None, album: str | None) -> bool:
+    """True when the title or album names a remaster, reissue, re-release or
+    anniversary edition as a whole word."""
+    return any(text and _REISSUE_RE.search(text) for text in (title, album))

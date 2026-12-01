@@ -1,7 +1,10 @@
 """MusicBrainz + AcoustID lookup orchestration.
 
 Flow per track:
-  1. If `tags_reviewed_at` is set on the DB row → skip entirely.
+  1. If `tags_reviewed_at` is set on the DB row → skip entirely. An unpinned
+     Reissue (`match.is_reissue` on the file's own title and album) is held:
+     no identity, enricher or art request, and its row carries only the hold
+     note and the comment removals of step 6.
   2. Else if the file already has a `recording_mbid` and the stored
      `mb_confidence` meets the skip threshold → identified, no identity search.
   3. Else search MB by the file's artist/title (cache-first) and take the first
@@ -56,6 +59,7 @@ from crater.tags.match import (
     artists_match,
     duration_close,
     house_style_title,
+    is_reissue,
     normalize,
     text_match_ok,
     titles_match_without_featuring,
@@ -600,9 +604,13 @@ def lookup_track(
     if not path.exists():
         return None
 
-    identity = _resolve_identity(conn, client, track_row, lookup_cfg)
+    before = _current_str_dict(path)
     pin = PinRepo(conn).get(track_id)
     pinned_id = None if pin is None else pin["release_mbid"]
+    # An unpinned Reissue is never tagged from the Earliest release, so it asks
+    # no Source anything until the user pins one.
+    held = pin is None and is_reissue(before["title"], before["album"])
+    identity = None if held else _resolve_identity(conn, client, track_row, lookup_cfg)
 
     # An unidentified track still gets enriched and staged: this library is
     # mostly extended mixes, which MB largely doesn't catalog, but Deezer,
@@ -637,7 +645,6 @@ def lookup_track(
             pooled_ids = {entry_id for entry_id, _ in found.pool}
             mb_tags |= _release_position(track_list, pooled_ids, duration_s)
 
-    before = _current_str_dict(path)
     if mb_title := mb_tags.get("title"):
         mb_tags["title"] = house_style_title(mb_title, before["title"])
     ctx = TrackContext(
@@ -647,7 +654,9 @@ def lookup_track(
         recording_mbid=recording_mbid,
         release_mbid=release.get("id") if release else None,
     )
-    if identity is None:
+    if held:
+        ctx.notes.append("release: held as a reissue, needs a pin")
+    elif identity is None:
         ctx.notes.append("identity: none")
     elif identity.via != "stored":
         ctx.notes.append(f"identity: {identity.via} {identity.score:.2f}")
@@ -658,10 +667,16 @@ def lookup_track(
         )
     elif no_release:
         ctx.notes.append("release: no official release")
-    sources: dict[str, MetadataSource] = {
-        "musicbrainz": MbSource(StaticSource("musicbrainz", mb_tags), mb_genre_fetcher),
-        **(enrichers or {}),
-    }
+    sources: dict[str, MetadataSource] = (
+        {}
+        if held
+        else {
+            "musicbrainz": MbSource(
+                StaticSource("musicbrainz", mb_tags), mb_genre_fetcher
+            ),
+            **(enrichers or {}),
+        }
+    )
     merged = merge_proposals(
         ctx,
         lookup_cfg.field_sources,
@@ -669,7 +684,7 @@ def lookup_track(
         preserve_if_set=tuple(lookup_cfg.preserve_if_set),
     )
 
-    art = _propose_art(ctx, art_stager, lookup_cfg)
+    art = None if held else _propose_art(ctx, art_stager, lookup_cfg)
 
     # Also when the supplied value equals the file's: a label held only under
     # an old name still has to move to the written one.
@@ -689,9 +704,15 @@ def lookup_track(
             ctx.notes.append(f"{comment.name}: {verdict.removeprefix('remove: ')}")
 
     # Art alone is a diff worth reviewing, even when every text field agrees;
-    # so are removals, and a missing official Release, which the user has to
-    # pin by hand.
-    if before == merged.after and art is None and not removals and not no_release:
+    # so are removals, and a missing official Release or a held Reissue, which
+    # the user has to pin by hand.
+    if (
+        before == merged.after
+        and art is None
+        and not removals
+        and not no_release
+        and not held
+    ):
         return None
 
     decision, confidence = (
