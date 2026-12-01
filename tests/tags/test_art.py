@@ -130,11 +130,17 @@ class TestSniffMime:
 
 
 class TestRoundTrip:
-    @pytest.fixture(params=["flac", "mp3"])
+    @pytest.fixture(params=["flac", "mp3", "aiff"])
     def audio_file(
-        self, request: pytest.FixtureRequest, flac_with_tags: Path, mp3_with_tags: Path
+        self,
+        request: pytest.FixtureRequest,
+        flac_with_tags: Path,
+        mp3_with_tags: Path,
+        aiff_with_tags: Path,
     ) -> Path:
-        return flac_with_tags if request.param == "flac" else mp3_with_tags
+        return {"flac": flac_with_tags, "mp3": mp3_with_tags, "aiff": aiff_with_tags}[
+            request.param
+        ]
 
     def test_no_art_reads_as_none(self, audio_file: Path) -> None:
         assert read_art(audio_file) is None

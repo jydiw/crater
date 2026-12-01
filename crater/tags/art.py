@@ -19,6 +19,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import mutagen.aiff
 import mutagen.flac
 import mutagen.id3
 import mutagen.mp3
@@ -70,9 +71,10 @@ class ArtBlob:
     mime: str
 
 
-def _open_mp3(path: Path) -> mutagen.mp3.MP3:
+def _open_id3(path: Path) -> mutagen.mp3.MP3 | mutagen.aiff.AIFF:
+    opener = mutagen.aiff.AIFF if detect_format(path) == "aiff" else mutagen.mp3.MP3
     try:
-        return mutagen.mp3.MP3(path)
+        return opener(path)
     except Exception as exc:
         raise TagIOError(f"could not open {path}: {exc}") from exc
 
@@ -90,8 +92,8 @@ def _open_flac(path: Path) -> mutagen.flac.FLAC:
 
 
 def read_art(path: Path) -> ArtBlob | None:
-    if detect_format(path) == "mp3":
-        return _read_mp3_art(path)
+    if detect_format(path) != "flac":
+        return _read_id3_art(path)
     return _read_flac_art(path)
 
 
@@ -99,8 +101,8 @@ def _blob(data: bytes, declared: str) -> ArtBlob:
     return ArtBlob(data, sniff_mime(data) or declared)
 
 
-def _read_mp3_art(path: Path) -> ArtBlob | None:
-    tags = _open_mp3(path).tags
+def _read_id3_art(path: Path) -> ArtBlob | None:
+    tags = _open_id3(path).tags
     if tags is None:
         return None
     frames = tags.getall("APIC")
@@ -123,14 +125,14 @@ def _read_flac_art(path: Path) -> ArtBlob | None:
 
 
 def embed_art(path: Path, blob: ArtBlob) -> None:
-    if detect_format(path) == "mp3":
-        _embed_mp3_art(path, blob)
+    if detect_format(path) != "flac":
+        _embed_id3_art(path, blob)
     else:
         _embed_flac_art(path, blob)
 
 
-def _embed_mp3_art(path: Path, blob: ArtBlob) -> None:
-    audio = _open_mp3(path)
+def _embed_id3_art(path: Path, blob: ArtBlob) -> None:
+    audio = _open_id3(path)
     if audio.tags is None:
         audio.add_tags()
     id3 = audio.tags
@@ -156,8 +158,8 @@ def _embed_flac_art(path: Path, blob: ArtBlob) -> None:
 
 
 def strip_art(path: Path) -> None:
-    if detect_format(path) == "mp3":
-        audio = _open_mp3(path)
+    if detect_format(path) != "flac":
+        audio = _open_id3(path)
         if audio.tags is None:
             return
         audio.tags.delall("APIC")

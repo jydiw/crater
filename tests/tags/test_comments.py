@@ -5,6 +5,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
+import mutagen.aiff
 import mutagen.flac
 import mutagen.id3
 import mutagen.mp3
@@ -14,7 +15,7 @@ from crater.db.repo import TrackRepo
 from crater.tags.api import comment_report, generate_diff
 from crater.tags.comments import CommentReport
 from tests.conftest import _write_silent_flac
-from tests.tags.conftest import _write_silent_mp3
+from tests.tags.conftest import _write_silent_aiff, _write_silent_mp3
 
 _NO_LISTS: dict[str, tuple[str, ...]] = {"keep_sites": (), "stamps": ()}
 
@@ -27,6 +28,16 @@ def _mp3(path: Path, comments: list[tuple[str, str]]) -> Path:
     assert audio.tags is not None
     for desc, text in comments:
         audio.tags.add(mutagen.id3.COMM(encoding=3, lang="eng", desc=desc, text=text))
+    audio.save()
+    return path
+
+
+def _aiff(path: Path, text: str) -> Path:
+    _write_silent_aiff(path)
+    audio = mutagen.aiff.AIFF(path)
+    audio.add_tags()
+    assert audio.tags is not None
+    audio.tags.add(mutagen.id3.COMM(encoding=3, lang="eng", desc="", text=text))
     audio.save()
     return path
 
@@ -144,6 +155,18 @@ def test_a_folder_walk_reads_upper_case_suffixes(tmp_path: Path) -> None:
     report = comment_report(None, [music], **_NO_LISTS)
 
     assert _rows(report) == [("QXR CREW", 1)]
+
+
+def test_a_folder_walk_reads_both_aiff_suffixes(tmp_path: Path) -> None:
+    music = tmp_path / "music"
+    music.mkdir()
+    _aiff(music / "a.aif", "QXR CREW")
+    _aiff(music / "b.aiff", "QXR CREW")
+
+    report = comment_report(None, [music], **_NO_LISTS)
+
+    assert _rows(report) == [("QXR CREW", 2)]
+    assert report.skipped == {}
 
 
 def test_a_folder_walk_ignores_macos_sidecar_files(tmp_path: Path) -> None:

@@ -7,6 +7,7 @@ import sqlite3
 from collections.abc import Callable
 from pathlib import Path
 
+import mutagen.aiff
 import mutagen.flac
 import mutagen.id3
 import mutagen.mp3
@@ -24,7 +25,7 @@ from crater.tags.errors import MBLookupError
 from crater.tags.lookup import LookupConfig
 from crater.tags.models import Removal
 from tests.conftest import _write_silent_flac
-from tests.tags.conftest import _write_silent_mp3, raw_values
+from tests.tags.conftest import _write_silent_aiff, _write_silent_mp3, raw_values
 from tests.tags.test_lookup import StubClient, _search_match
 
 _OWN_TAGS = {"title": "Test Track", "artist": "Test Artist"}
@@ -50,6 +51,20 @@ def _flac(tmp_path: Path) -> Path:
 def _mp3(tmp_path: Path) -> Path:
     path = _write_silent_mp3(tmp_path / "track.mp3", tags=_OWN_TAGS)
     audio = mutagen.mp3.MP3(path)
+    assert audio.tags is not None
+    for desc, texts in [
+        ("", ["www.promo.example.net", "Dm - 7A"]),
+        ("Promo", [_MULTI_LINE, "zentrovia promo"]),
+        ("Shop", [_SHOP]),
+    ]:
+        audio.tags.add(mutagen.id3.COMM(encoding=3, lang="eng", desc=desc, text=texts))
+    audio.save()
+    return path
+
+
+def _aiff(tmp_path: Path) -> Path:
+    path = _write_silent_aiff(tmp_path / "track.aiff", tags=_OWN_TAGS)
+    audio = mutagen.aiff.AIFF(path)
     assert audio.tags is not None
     for desc, texts in [
         ("", ["www.promo.example.net", "Dm - 7A"]),
@@ -87,13 +102,19 @@ _AFTER_REVERT: dict[str, dict[str, list[str] | None]] = {
         "COMM:Shop:eng": [_SHOP],
     },
 }
+# AIFF holds the same ID3 frames as MP3.
+_NAMES[".aiff"] = _NAMES[".mp3"]
+_AFTER_APPLY[".aiff"] = _AFTER_APPLY[".mp3"]
+_AFTER_REVERT[".aiff"] = _AFTER_REVERT[".mp3"]
 
 
 def _state(path: Path) -> dict[str, list[str] | None]:
     return {name: raw_values(path, name) for name in _AFTER_APPLY[path.suffix]}
 
 
-_FORMATS = pytest.mark.parametrize("make", [_flac, _mp3], ids=["flac", "mp3"])
+_FORMATS = pytest.mark.parametrize(
+    "make", [_flac, _mp3, _aiff], ids=["flac", "mp3", "aiff"]
+)
 
 
 def _approve(out: Path, drop: str | None = None) -> None:

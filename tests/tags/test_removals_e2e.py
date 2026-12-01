@@ -8,6 +8,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import mutagen
+import mutagen.aiff
 import mutagen.id3
 import mutagen.mp3
 import pytest
@@ -29,6 +30,7 @@ from tests.conftest import _write_silent_flac
 from tests.tags.conftest import (
     Labelled,
     _applier,
+    _write_silent_aiff,
     _write_silent_mp3,
     set_raw_values,
 )
@@ -58,10 +60,28 @@ def _mp3(tmp_path: Path) -> Path:
     return path
 
 
+def _aiff(tmp_path: Path) -> Path:
+    path = _write_silent_aiff(tmp_path / "track.aiff", tags=_OWN_TAGS)
+    audio = mutagen.aiff.AIFF(path)
+    assert audio.tags is not None
+    audio.tags.add(
+        mutagen.id3.TXXX(encoding=3, desc="DISCOGS_LABEL", text=["Old Label"])
+    )
+    audio.tags.add(
+        mutagen.id3.TXXX(encoding=3, desc="DISCOGS_CATALOG", text=["OLD-001"])
+    )
+    audio.save()
+    return path
+
+
 # Per suffix: (written label, written catno), (old label, old catno).
 _NAMES = {
     ".flac": (("label", "catalognumber"), ("organization", "catalogid")),
     ".mp3": (
+        ("TPUB", "TXXX:CATALOGNUMBER"),
+        ("TXXX:DISCOGS_LABEL", "TXXX:DISCOGS_CATALOG"),
+    ),
+    ".aiff": (
         ("TPUB", "TXXX:CATALOGNUMBER"),
         ("TXXX:DISCOGS_LABEL", "TXXX:DISCOGS_CATALOG"),
     ),
@@ -94,10 +114,10 @@ def _raw(path: Path, name: str) -> list[str] | None:
     if name not in tags:
         return None
     value = tags[name]
-    return list(value.text) if path.suffix == ".mp3" else list(value)
+    return list(value) if path.suffix == ".flac" else list(value.text)
 
 
-@pytest.mark.parametrize("make", [_flac, _mp3], ids=["flac", "mp3"])
+@pytest.mark.parametrize("make", [_flac, _mp3, _aiff], ids=["flac", "mp3", "aiff"])
 def test_old_copies_are_removed_logged_and_written_back(
     db: sqlite3.Connection, tmp_path: Path, make: Callable[[Path], Path]
 ) -> None:
@@ -157,29 +177,32 @@ def test_old_copies_are_removed_logged_and_written_back(
     ],
     ids=["ufid", "apic"],
 )
+@pytest.mark.parametrize("fixture", ["mp3_with_tags", "aiff_with_tags"])
 def test_a_removal_naming_a_frame_without_text_is_drift(
     db: sqlite3.Connection,
-    mp3_with_tags: Path,
+    request: pytest.FixtureRequest,
     tmp_path: Path,
+    fixture: str,
     name: str,
     frame: mutagen.id3.Frame,
 ) -> None:
-    audio = mutagen.mp3.MP3(mp3_with_tags)
+    path: Path = request.getfixturevalue(fixture)
+    audio = mutagen.File(path)
     assert audio.tags is not None
     audio.tags.add(frame)
     audio.save()
-    frame_bytes = mutagen.mp3.MP3(mp3_with_tags).tags[name]._writeData()
-    generate_diff(db, [mp3_with_tags])
-    row = TrackRepo(db).get_by_path(mp3_with_tags.resolve())
+    frame_bytes = mutagen.File(path).tags[name]._writeData()
+    generate_diff(db, [path])
+    row = TrackRepo(db).get_by_path(path.resolve())
     assert row is not None
-    apply = _applier(db, mp3_with_tags, int(row["id"]), tmp_path)
+    apply = _applier(db, path, int(row["id"]), tmp_path)
 
     result = apply(removals=[Removal(name, "x")], title="New Title")
 
     assert result.errors == []
     assert result.skipped_drift == [(int(row["id"]), f"removed:{name}")]
-    assert mutagen.mp3.MP3(mp3_with_tags).tags[name]._writeData() == frame_bytes
-    assert _raw(mp3_with_tags, "TIT2") == ["New Title"]
+    assert mutagen.File(path).tags[name]._writeData() == frame_bytes
+    assert _raw(path, "TIT2") == ["New Title"]
 
 
 def test_a_text_held_twice_under_one_name_comes_back_twice(

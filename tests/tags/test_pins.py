@@ -9,7 +9,6 @@ from pathlib import Path
 import mutagen
 import mutagen.flac
 import mutagen.id3
-import mutagen.mp3
 import pytest
 
 from crater.db.repo import SourceCacheRepo, TrackRepo
@@ -28,7 +27,7 @@ from crater.tags.api import (
 from crater.tags.errors import CraterError, MBLookupError
 from crater.tags.lookup import LookupConfig
 from tests.conftest import _write_silent_flac
-from tests.tags.conftest import _write_silent_mp3
+from tests.tags.conftest import _write_silent_aiff, _write_silent_mp3
 from tests.tags.test_lookup import StubClient, _entry, _release, _search_match
 
 # Invented Release IDs, named for where each lands in the list.
@@ -897,8 +896,9 @@ def _dated_file(path: Path) -> Path:
             path,
             {"artist": "Test Artist", "title": "Test Track", "date": "2002-03-04"},
         )
-    _write_silent_mp3(path, {"artist": "Test Artist", "title": "Test Track"})
-    audio = mutagen.mp3.MP3(path)
+    write = _write_silent_mp3 if path.suffix == ".mp3" else _write_silent_aiff
+    write(path, {"artist": "Test Artist", "title": "Test Track"})
+    audio = mutagen.File(path)
     assert audio.tags is not None
     audio.tags.add(mutagen.id3.TDRC(encoding=3, text=["2002-03-04"]))
     audio.save()
@@ -908,11 +908,11 @@ def _dated_file(path: Path) -> Path:
 def _file_date(path: Path) -> str:
     if path.suffix == ".flac":
         return mutagen.flac.FLAC(path)["date"][0]
-    return str(mutagen.mp3.MP3(path)["TDRC"].text[0])
+    return str(mutagen.File(path)["TDRC"].text[0])
 
 
 class TestDateFromOneRelease:
-    @pytest.mark.parametrize("name", ["dated.flac", "dated.mp3"])
+    @pytest.mark.parametrize("name", ["dated.flac", "dated.mp3", "dated.aiff"])
     def test_a_year_only_release_clears_the_month_and_day_and_revert_restores_them(
         self, db: sqlite3.Connection, tmp_path: Path, name: str
     ) -> None:
@@ -974,10 +974,9 @@ def _numbered_file(path: Path) -> Path:
                 "albumartist": "Old Artist",
             },
         )
-    _write_silent_mp3(
-        path, {"artist": "Test Artist", "title": "Test Track", "tracknumber": "3"}
-    )
-    audio = mutagen.mp3.MP3(path)
+    write = _write_silent_mp3 if path.suffix == ".mp3" else _write_silent_aiff
+    write(path, {"artist": "Test Artist", "title": "Test Track", "tracknumber": "3"})
+    audio = mutagen.File(path)
     assert audio.tags is not None
     audio.tags.add(mutagen.id3.TPOS(encoding=3, text=["1"]))
     audio.tags.add(mutagen.id3.TPE2(encoding=3, text=["Old Artist"]))
@@ -990,12 +989,12 @@ def _file_numbers(path: Path) -> tuple[str, str, str]:
     if path.suffix == ".flac":
         tags = mutagen.flac.FLAC(path)
         return (tags["tracknumber"][0], tags["discnumber"][0], tags["albumartist"][0])
-    tags = mutagen.mp3.MP3(path)
+    tags = mutagen.File(path)
     return (str(tags["TRCK"]), str(tags["TPOS"]), str(tags["TPE2"]))
 
 
 class TestGroupPinAcrossApply:
-    @pytest.mark.parametrize("name", ["grouped.flac", "grouped.mp3"])
+    @pytest.mark.parametrize("name", ["grouped.flac", "grouped.mp3", "grouped.aiff"])
     def test_the_three_fields_are_written_and_revert_restores_them(
         self, db: sqlite3.Connection, tmp_path: Path, name: str
     ) -> None:

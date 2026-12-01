@@ -11,9 +11,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import mutagen
+import mutagen.aiff
 import mutagen.id3
 import mutagen.mp3
+import numpy as np
 import pytest
+import soundfile as sf
 
 from crater.db.repo import TrackRepo
 from crater.tags.api import apply_diff, generate_diff, write_diff_csv
@@ -56,6 +59,28 @@ def _write_silent_mp3(path: Path, tags: dict[str, str] | None = None) -> Path:
     return path
 
 
+def _write_silent_aiff(path: Path, tags: dict[str, str] | None = None) -> Path:
+    """Write a 1-second silent AIFF file with optional ID3 tags."""
+    sf.write(str(path), np.zeros((44100,), dtype=np.float32), 44100, format="AIFF")
+    if tags:
+        audio = mutagen.aiff.AIFF(path)
+        if audio.tags is None:
+            audio.add_tags()
+        id3 = audio.tags
+        assert id3 is not None
+        _frames: dict[str, type] = {
+            "title": mutagen.id3.TIT2,
+            "artist": mutagen.id3.TPE1,
+            "album": mutagen.id3.TALB,
+            "tracknumber": mutagen.id3.TRCK,
+        }
+        for key, val in tags.items():
+            frame_cls = _frames[key]
+            id3[frame_cls.__name__] = frame_cls(encoding=3, text=[val])
+        audio.save()
+    return path
+
+
 @pytest.fixture()
 def mp3_with_tags(tmp_path: Path) -> Path:
     """A minimal MP3 file with a known set of tags."""
@@ -65,6 +90,20 @@ def mp3_with_tags(tmp_path: Path) -> Path:
             "title": "MP3 Track",
             "artist": "MP3 Artist",
             "album": "MP3 Album",
+            "tracknumber": "5",
+        },
+    )
+
+
+@pytest.fixture()
+def aiff_with_tags(tmp_path: Path) -> Path:
+    """A minimal AIFF file with a known set of tags."""
+    return _write_silent_aiff(
+        tmp_path / "test_track.aiff",
+        tags={
+            "title": "AIFF Track",
+            "artist": "AIFF Artist",
+            "album": "AIFF Album",
             "tracknumber": "5",
         },
     )
@@ -132,7 +171,7 @@ def raw_values(path: Path, name: str) -> list[str] | None:
     if name not in tags:
         return None
     value = tags[name]
-    return list(value.text) if path.suffix == ".mp3" else list(value)
+    return list(value) if path.suffix == ".flac" else list(value.text)
 
 
 def set_raw_values(path: Path, name: str, values: list[str]) -> None:
@@ -140,12 +179,12 @@ def set_raw_values(path: Path, name: str, values: list[str]) -> None:
     audio = mutagen.File(path)
     if audio.tags is None:
         audio.add_tags()
-    if path.suffix == ".mp3":
+    if path.suffix == ".flac":
+        audio.tags[name] = values
+    else:
         audio.tags.add(
             mutagen.id3.TXXX(encoding=3, desc=name.removeprefix("TXXX:"), text=values)
         )
-    else:
-        audio.tags[name] = values
     audio.save()
 
 
@@ -160,12 +199,13 @@ class Labelled:
     apply: Callable[..., ApplyResult]
 
 
-@pytest.fixture(params=["flac", "mp3"])
+@pytest.fixture(params=["flac", "mp3", "aiff"])
 def labelled(
     request: pytest.FixtureRequest,
     db: sqlite3.Connection,
     flac_with_tags: Path,
     mp3_with_tags: Path,
+    aiff_with_tags: Path,
     tmp_path: Path,
 ) -> Labelled:
     if request.param == "flac":
@@ -176,7 +216,7 @@ def labelled(
         )
     else:
         path, old, written = (
-            mp3_with_tags,
+            mp3_with_tags if request.param == "mp3" else aiff_with_tags,
             Removal("TXXX:DISCOGS_LABEL", "Test Label"),
             "TPUB",
         )

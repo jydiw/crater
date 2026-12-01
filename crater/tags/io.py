@@ -3,6 +3,7 @@
 from pathlib import Path
 
 import mutagen
+import mutagen.aiff
 import mutagen.flac
 import mutagen.id3
 import mutagen.mp3
@@ -156,6 +157,8 @@ def detect_format(path: Path) -> str:
         return "mp3"
     if suffix == ".flac":
         return "flac"
+    if suffix in (".aif", ".aiff"):
+        return "aiff"
     raise TagIOError(f"unsupported format: {path.suffix!r}")
 
 
@@ -166,8 +169,8 @@ def detect_format(path: Path) -> str:
 
 def read_tags(path: Path) -> TrackTags:
     fmt = detect_format(path)
-    if fmt == "mp3":
-        return _read_mp3(path)
+    if fmt != "flac":
+        return _read_id3(path)
     return _read_flac(path)
 
 
@@ -184,12 +187,8 @@ def read_duration(path: Path) -> float | None:
         return None
 
 
-def _read_mp3(path: Path) -> TrackTags:
-    try:
-        audio = mutagen.mp3.MP3(path)
-    except Exception as exc:
-        raise TagIOError(f"could not open {path}: {exc}") from exc
-
+def _read_id3(path: Path) -> TrackTags:
+    audio = _open(path)
     if audio.tags is None:
         return TrackTags()
     return _from_tag_values(_id3_values(audio.tags))
@@ -257,18 +256,14 @@ def write_tags(path: Path, tags: TrackTags) -> None:
     other names stay until `remove_tags` takes them out.
     """
     fmt = detect_format(path)
-    if fmt == "mp3":
-        _write_mp3(path, tags)
+    if fmt != "flac":
+        _write_id3(path, tags)
     else:
         _write_flac(path, tags)
 
 
-def _write_mp3(path: Path, tags: TrackTags) -> None:
-    try:
-        audio = mutagen.mp3.MP3(path)
-    except Exception as exc:
-        raise TagIOError(f"could not open {path}: {exc}") from exc
-
+def _write_id3(path: Path, tags: TrackTags) -> None:
+    audio = _open(path)
     if audio.tags is None:
         audio.add_tags()
     id3 = audio.tags
@@ -331,25 +326,36 @@ def _write_flac(path: Path, tags: TrackTags) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _open(path: Path) -> mutagen.mp3.MP3 | mutagen.flac.FLAC:
-    fmt = detect_format(path)
+_OPENERS = {
+    "mp3": mutagen.mp3.MP3,
+    "aiff": mutagen.aiff.AIFF,
+    "flac": mutagen.flac.FLAC,
+}
+
+
+def _open(path: Path) -> mutagen.mp3.MP3 | mutagen.aiff.AIFF | mutagen.flac.FLAC:
+    opener = _OPENERS[detect_format(path)]
     try:
-        return mutagen.mp3.MP3(path) if fmt == "mp3" else mutagen.flac.FLAC(path)
+        return opener(path)
     except Exception as exc:
         raise TagIOError(f"could not open {path}: {exc}") from exc
 
 
-def _texts(audio: mutagen.mp3.MP3 | mutagen.flac.FLAC, name: str) -> list[str]:
+def _texts(
+    audio: mutagen.mp3.MP3 | mutagen.aiff.AIFF | mutagen.flac.FLAC, name: str
+) -> list[str]:
     if audio.tags is None:
         return []
-    if isinstance(audio, mutagen.mp3.MP3):
+    if not isinstance(audio, mutagen.flac.FLAC):
         # UFID, APIC and the like carry no text: they hold nothing to remove.
         return list(getattr(audio.tags.get(name), "text", []))
     return list(audio.tags.get(name) or [])
 
 
 def _set_texts(
-    audio: mutagen.mp3.MP3 | mutagen.flac.FLAC, name: str, texts: list[str]
+    audio: mutagen.mp3.MP3 | mutagen.aiff.AIFF | mutagen.flac.FLAC,
+    name: str,
+    texts: list[str],
 ) -> None:
     if audio.tags is None:
         audio.add_tags()
@@ -358,7 +364,7 @@ def _set_texts(
     if not texts:
         if name in tags:
             del tags[name]
-    elif isinstance(audio, mutagen.mp3.MP3):
+    elif not isinstance(audio, mutagen.flac.FLAC):
         # An existing frame of any kind is edited in place, so it keeps what
         # its name does not carry: the encoding, and a comment's description
         # and language as the file spells them.
@@ -377,7 +383,7 @@ def old_copies(path: Path) -> dict[str, list[Removal]]:
     """Per field, every non-empty value the file holds under the field's other
     names, one Removal per value, text exactly as stored."""
     audio = _open(path)
-    table = _ID3_NAMES if isinstance(audio, mutagen.mp3.MP3) else _VORBIS_NAMES
+    table = _VORBIS_NAMES if isinstance(audio, mutagen.flac.FLAC) else _ID3_NAMES
     copies: dict[str, list[Removal]] = {}
     for f, (_, others) in table.items():
         found = [
@@ -393,12 +399,12 @@ def old_copies(path: Path) -> dict[str, list[Removal]]:
 
 def comment_values(path: Path) -> list[Removal]:
     """Every non-empty comment value the file holds, one Removal per value, text
-    exactly as stored: on MP3 each COMM frame, whatever its description and
+    exactly as stored: on MP3 and AIFF each COMM frame, whatever its description and
     language; on FLAC the `comment` and `description` values."""
     audio = _open(path)
     if audio.tags is None:
         return []
-    if isinstance(audio, mutagen.mp3.MP3):
+    if not isinstance(audio, mutagen.flac.FLAC):
         names = [frame.HashKey for frame in audio.tags.getall("COMM")]
     else:
         names = ["comment", "description"]

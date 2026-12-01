@@ -26,12 +26,13 @@ from crater.tags.lookup import AcoustIdMatch
 from crater.tags.models import TAGGABLE_FIELDS, TrackDiff
 from crater.tags.values import current_str
 from tests.conftest import _write_silent_flac
-from tests.tags.conftest import _write_silent_mp3
+from tests.tags.conftest import _write_silent_aiff, _write_silent_mp3
 from tests.tags.test_lookup import StubClient, _release, _remixer_rel
 
 _OWN_TAGS = {"title": "Test Track", "artist": "Test Artist"}
 _RAW_NAMES = {
     ".mp3": ("TPE4", "TXXX:CATALOGNUMBER"),
+    ".aiff": ("TPE4", "TXXX:CATALOGNUMBER"),
     ".flac": ("remixer", "catalognumber"),
 }
 
@@ -42,6 +43,10 @@ def _flac(tmp_path: Path) -> Path:
 
 def _mp3(tmp_path: Path) -> Path:
     return _write_silent_mp3(tmp_path / "track.mp3", tags=_OWN_TAGS)
+
+
+def _aiff(tmp_path: Path) -> Path:
+    return _write_silent_aiff(tmp_path / "track.aiff", tags=_OWN_TAGS)
 
 
 def _client() -> StubClient:
@@ -68,7 +73,7 @@ def _client() -> StubClient:
     )
 
 
-@pytest.mark.parametrize("make", [_flac, _mp3], ids=["flac", "mp3"])
+@pytest.mark.parametrize("make", [_flac, _mp3, _aiff], ids=["flac", "mp3", "aiff"])
 def test_remixer_and_catalog_number_are_applied_logged_and_reverted(
     db: sqlite3.Connection, tmp_path: Path, make: Callable[[Path], Path]
 ) -> None:
