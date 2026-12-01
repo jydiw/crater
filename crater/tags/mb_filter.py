@@ -106,6 +106,29 @@ def earliest_release(payload: dict) -> dict | None:
     return min(pool, key=_release_sort_key)
 
 
+def _group_id(release: dict) -> str | None:
+    return (release.get("release-group") or {}).get("id")
+
+
+def digital_issue(candidates: list[dict], chosen: dict | None) -> dict | None:
+    """The first candidate in the chosen Release's release group whose every
+    medium is Digital Media, for its clean master image; None without one."""
+    group_id = _group_id(chosen) if chosen else None
+    if not group_id:
+        return None
+    for release in candidates:
+        media = release.get("media") or []
+        if (
+            _group_id(release) == group_id
+            and media
+            and all(m.get("format") == "Digital Media" for m in media)
+            # No CAA entry is not proof of no image, so only an explicit False skips.
+            and (release.get("cover-art-archive") or {}).get("front") is not False
+        ):
+            return release
+    return None
+
+
 def label_name(label_info: dict) -> str | None:
     return (label_info.get("label") or {}).get("name") or None
 

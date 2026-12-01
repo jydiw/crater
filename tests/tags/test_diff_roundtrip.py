@@ -8,12 +8,37 @@ import mutagen.flac
 import pytest
 
 from crater.db.repo import ChangeRepo, TrackRepo
-from crater.tags.api import apply_diff, generate_diff, read_diff_csv, write_diff_csv
+from crater.tags.api import (
+    apply_diff,
+    generate_diff,
+    pin_release,
+    read_diff_csv,
+    write_diff_csv,
+)
+from crater.tags.art import (
+    CAA_RELEASE,
+    CAA_RELEASE_GROUP,
+    ArtBlob,
+    ArtStager,
+    CaaArtSource,
+    CaaDigitalArtSource,
+    embed_art,
+)
 from crater.tags.io import read_tags
-from crater.tags.lookup import AcoustIdMatch
+from crater.tags.lookup import AcoustIdMatch, LookupConfig
 from crater.tags.models import TAGGABLE_FIELDS, ArtChange, Removal, TrackDiff
+from crater.tags.ratelimit import RateLimiter
 from crater.tags.values import current_str
 from tests.conftest import _write_silent_flac
+from tests.tags.test_art import (
+    DEEZER_CANDIDATE,
+    DEEZER_COVER,
+    JPEG_A,
+    PNG_A,
+    PNG_B,
+    StubArtSource,
+)
+from tests.tags.test_art import FakeFetch as FakeArtFetch
 from tests.tags.test_lookup import StubClient, _already_tagged_recording, _release
 
 
@@ -424,6 +449,182 @@ class TestCsvArt:
 
         loaded = read_diff_csv(out)
         assert loaded[0].art is None
+
+
+# ---------------------------------------------------------------------------
+# Digital-issue art first
+# ---------------------------------------------------------------------------
+
+_DIGITAL_500 = f"{CAA_RELEASE}/rel-digital/front-500"
+_GROUP_500 = f"{CAA_RELEASE_GROUP}/rg-ep/front-500"
+
+
+def _issue(id_: str, date: str, *formats: str, front: bool = True) -> dict:
+    """A Release of the EP `rg-ep` on the given medium formats."""
+    return {
+        **_release(id_, "The EP", date, primary="EP"),
+        "release-group": {"id": "rg-ep", "primary-type": "EP", "secondary-types": []},
+        "media": [{"format": f} for f in formats],
+        "cover-art-archive": {"front": front},
+    }
+
+
+def _ep_client(*releases: dict) -> StubClient:
+    return StubClient(
+        matches=[AcoustIdMatch(0.95, "rec-abc")],
+        recording={
+            "id": "rec-abc",
+            "title": "Test Track",
+            "artist-credit": [{"name": "Test Artist"}],
+            "releases": list(releases),
+        },
+    )
+
+
+class TestDigitalIssueArt:
+    def _stager(self, tmp_path: Path, payloads: dict[str, bytes]) -> ArtStager:
+        return ArtStager(
+            tmp_path / "review" / "art",
+            RateLimiter(),
+            [CaaDigitalArtSource(), CaaArtSource()],
+            FakeArtFetch(payloads),
+        )
+
+    def test_a_vinyl_pick_stages_the_digital_issues_front(
+        self, tmp_path: Path, db: sqlite3.Connection, flac_with_tags: Path
+    ) -> None:
+        client = _ep_client(
+            _issue("rel-vinyl", "2001-01-01", '12" Vinyl'),
+            _issue("rel-digital", "2002-01-01", "Digital Media"),
+        )
+        stager = self._stager(tmp_path, {_DIGITAL_500: PNG_A, _GROUP_500: PNG_B})
+
+        [diff] = generate_diff(db, [flac_with_tags], client=client, art_stager=stager)
+        out = tmp_path / "diff.csv"
+        write_diff_csv([diff], out)
+
+        assert diff.after["release_mbid"] == "rel-vinyl"
+        assert diff.art is not None
+        assert diff.art.staged.read_bytes() == PNG_A
+        assert stager.fetch.urls == [_DIGITAL_500]  # type: ignore[attr-defined]
+        with out.open(newline="") as f:
+            rows = list(csv.DictReader(f))
+        assert rows[2]["row_kind"] == "source"
+        assert rows[2]["album_art"] == "coverartarchive-digital"
+
+    def test_a_mixed_format_release_falls_through_to_the_release_group(
+        self, tmp_path: Path, db: sqlite3.Connection, flac_with_tags: Path
+    ) -> None:
+        client = _ep_client(
+            _issue("rel-vinyl", "2001-01-01", '12" Vinyl'),
+            _issue("rel-digital", "2002-01-01", "Digital Media", "CD"),
+        )
+        stager = self._stager(tmp_path, {_DIGITAL_500: PNG_A, _GROUP_500: PNG_B})
+
+        [diff] = generate_diff(db, [flac_with_tags], client=client, art_stager=stager)
+
+        assert diff.art is not None
+        assert diff.art.staged.read_bytes() == PNG_B
+        assert diff.art.source == "coverartarchive"
+        assert stager.fetch.urls == [_GROUP_500]  # type: ignore[attr-defined]
+
+    def test_existing_art_is_replaced_only_with_replace_art(
+        self, tmp_path: Path, db: sqlite3.Connection, flac_with_tags: Path
+    ) -> None:
+        embed_art(flac_with_tags, ArtBlob(JPEG_A, "image/jpeg"))
+        client = _ep_client(
+            _issue("rel-vinyl", "2001-01-01", '12" Vinyl'),
+            _issue("rel-digital", "2002-01-01", "Digital Media"),
+        )
+        stager = self._stager(tmp_path, {_DIGITAL_500: PNG_A})
+
+        [kept] = generate_diff(db, [flac_with_tags], client=client, art_stager=stager)
+        assert kept.art is None
+        assert stager.fetch.calls == []  # type: ignore[attr-defined]
+
+        [replaced] = generate_diff(
+            db,
+            [flac_with_tags],
+            client=client,
+            lookup_cfg=LookupConfig(replace_art=True),
+            art_stager=stager,
+        )
+        assert replaced.art == ArtChange(
+            tmp_path / "review" / "art" / "rel-digital.png",
+            had_art=True,
+            source="coverartarchive-digital",
+        )
+        assert stager.fetch.urls == [_DIGITAL_500]  # type: ignore[attr-defined]
+
+    def test_a_second_diff_reuses_the_staged_image(
+        self, tmp_path: Path, db: sqlite3.Connection, flac_with_tags: Path
+    ) -> None:
+        client = _ep_client(
+            _issue("rel-vinyl", "2001-01-01", '12" Vinyl'),
+            _issue("rel-digital", "2002-01-01", "Digital Media"),
+        )
+        stager = self._stager(tmp_path, {_DIGITAL_500: PNG_A})
+
+        [first] = generate_diff(db, [flac_with_tags], client=client, art_stager=stager)
+        [second] = generate_diff(db, [flac_with_tags], client=client, art_stager=stager)
+
+        assert first.art is not None
+        assert second.art == first.art
+        assert second.art.source == "coverartarchive-digital"
+        assert stager.fetch.urls == [_DIGITAL_500]  # type: ignore[attr-defined]
+
+    def test_a_pinned_release_takes_its_own_groups_digital_issue(
+        self, tmp_path: Path, db: sqlite3.Connection, flac_with_tags: Path
+    ) -> None:
+        remix_vinyl = "77777777-7777-7777-7777-777777777777"
+        remix_digital = "88888888-8888-8888-8888-888888888888"
+        remix_group = {"id": "rg-remix", "primary-type": "EP", "secondary-types": []}
+        client = _ep_client(
+            _issue("rel-vinyl", "2001-01-01", '12" Vinyl'),
+            _issue("rel-digital", "2002-01-01", "Digital Media"),
+            {
+                **_issue(remix_vinyl, "2003-01-01", '12" Vinyl'),
+                "release-group": remix_group,
+            },
+            {
+                **_issue(remix_digital, "2004-01-01", "Digital Media"),
+                "release-group": remix_group,
+            },
+        )
+        remix_500 = f"{CAA_RELEASE}/{remix_digital}/front-500"
+        stager = self._stager(tmp_path, {_DIGITAL_500: PNG_A, remix_500: PNG_B})
+        generate_diff(db, [flac_with_tags])
+        row = TrackRepo(db).get_by_path(flac_with_tags.resolve())
+        assert row is not None
+        pin_release(
+            db, [row["id"]], remix_vinyl, client=client, lookup_cfg=LookupConfig()
+        )
+
+        [diff] = generate_diff(db, [flac_with_tags], client=client, art_stager=stager)
+
+        assert diff.after["release_mbid"] == remix_vinyl
+        assert diff.art is not None
+        assert diff.art.source == "coverartarchive-digital"
+        assert stager.fetch.urls == [remix_500]  # type: ignore[attr-defined]
+
+    def test_an_unidentified_track_asks_the_shops_but_not_the_archive(
+        self, tmp_path: Path, db: sqlite3.Connection, flac_with_tags: Path
+    ) -> None:
+        fetch = FakeArtFetch({})
+        stager = ArtStager(
+            tmp_path / "review" / "art",
+            RateLimiter(),
+            [
+                CaaDigitalArtSource(),
+                StubArtSource("deezer", DEEZER_CANDIDATE),
+                CaaArtSource(),
+            ],
+            fetch,
+        )
+
+        generate_diff(db, [flac_with_tags], client=StubClient(), art_stager=stager)
+
+        assert fetch.urls == [DEEZER_COVER]
 
 
 # ---------------------------------------------------------------------------

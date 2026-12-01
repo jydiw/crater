@@ -6,6 +6,7 @@ import pytest
 
 from crater.tags.mb_filter import (
     artist_credit_join,
+    digital_issue,
     earliest_release,
     parse_partial_date,
     payload_to_tags,
@@ -372,3 +373,79 @@ class TestRemixer:
         tags = payload_to_tags(_PAYLOAD, None)
         assert "album_artist" not in tags
         assert "disc_no" not in tags
+
+
+def _issue(
+    id_: str,
+    *formats: str,
+    group: str | None = "rg-1",
+    front: bool | None = True,
+) -> dict:
+    """A Release with its medium formats, release group and CAA entry."""
+    release: dict = {
+        "id": id_,
+        "release-group": {"id": group} if group is not None else {},
+        "media": [{"format": f} for f in formats],
+    }
+    if front is not None:
+        release["cover-art-archive"] = {"front": front}
+    return release
+
+
+def _digital_id(candidates: list[dict], chosen: dict | None) -> str | None:
+    picked = digital_issue(candidates, chosen)
+    return picked["id"] if picked is not None else None
+
+
+class TestDigitalIssue:
+    def test_a_same_group_digital_release_is_picked_for_a_vinyl_pick(self) -> None:
+        vinyl = _issue("vinyl", '12" Vinyl')
+        digital = _issue("digital", "Digital Media")
+        assert _digital_id([vinyl, digital], vinyl) == "digital"
+
+    def test_a_digital_release_without_a_front_image_is_passed_over(self) -> None:
+        vinyl = _issue("vinyl", '12" Vinyl')
+        bare = _issue("bare", "Digital Media", front=False)
+        digital = _issue("digital", "Digital Media")
+        assert _digital_id([vinyl, bare, digital], vinyl) == "digital"
+
+    def test_digital_media_mixed_with_another_format_is_not_a_digital_issue(
+        self,
+    ) -> None:
+        vinyl = _issue("vinyl", '12" Vinyl')
+        mixed = _issue("mixed", "Digital Media", "CD")
+        assert _digital_id([vinyl, mixed], vinyl) is None
+
+    def test_a_release_with_no_media_is_not_a_digital_issue(self) -> None:
+        vinyl = _issue("vinyl", '12" Vinyl')
+        empty = _issue("empty")
+        assert _digital_id([vinyl, empty], vinyl) is None
+
+    def test_a_digital_release_in_another_group_is_not_used(self) -> None:
+        vinyl = _issue("vinyl", '12" Vinyl')
+        other = _issue("other", "Digital Media", group="rg-2")
+        assert _digital_id([vinyl, other], vinyl) is None
+
+    def test_a_release_with_no_cover_art_archive_entry_is_tried(self) -> None:
+        vinyl = _issue("vinyl", '12" Vinyl')
+        unknown = _issue("unknown", "Digital Media", front=None)
+        assert _digital_id([vinyl, unknown], vinyl) == "unknown"
+
+    def test_the_chosen_release_can_be_the_digital_issue(self) -> None:
+        digital = _issue("digital", "Digital Media")
+        later = _issue("later", "Digital Media")
+        assert _digital_id([digital, later], digital) == "digital"
+
+    def test_the_first_in_candidate_order_wins(self) -> None:
+        vinyl = _issue("vinyl", '12" Vinyl')
+        first = _issue("first", "Digital Media")
+        second = _issue("second", "Digital Media")
+        assert _digital_id([vinyl, first, second], vinyl) == "first"
+
+    def test_no_chosen_release_means_none(self) -> None:
+        assert _digital_id([_issue("digital", "Digital Media")], None) is None
+
+    def test_a_chosen_release_with_no_group_means_none(self) -> None:
+        vinyl = _issue("vinyl", '12" Vinyl', group=None)
+        digital = _issue("digital", "Digital Media", group=None)
+        assert _digital_id([vinyl, digital], vinyl) is None

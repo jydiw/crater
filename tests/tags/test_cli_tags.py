@@ -16,6 +16,7 @@ from click.testing import CliRunner, Result
 from crater.cli import main
 from crater.db.repo import TrackRepo
 from crater.tags.api import generate_diff, pin_release
+from crater.tags.art import ArtStager
 from crater.tags.errors import ConfigError, MBLookupError
 from crater.tags.lookup import LookupConfig
 from crater.tags.models import ApplyResult
@@ -281,6 +282,59 @@ class TestCliDiffSources:
         [lookup_cfg] = seen
         assert lookup_cfg.keep_sites == ("example.org",)
         assert lookup_cfg.stamps == ("QXR CREW", "Zentrovia Promo")
+
+    @pytest.mark.parametrize(
+        "config_text,names",
+        [
+            ("", ("coverartarchive-digital", "deezer", "itunes", "coverartarchive")),
+            (
+                '[tags.sources]\nalbum_art = ["coverartarchive", '
+                '"coverartarchive-digital"]\n',
+                ("coverartarchive", "coverartarchive-digital"),
+            ),
+        ],
+    )
+    def test_the_art_order_reaches_the_stager(
+        self,
+        cli: Callable[..., Result],
+        tmp_path: Path,
+        track_id: int,
+        monkeypatch: pytest.MonkeyPatch,
+        config_text: str,
+        names: tuple[str, ...],
+    ) -> None:
+        config = tmp_path / "xdg" / "crater" / "config.toml"
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text(config_text)
+        seen: list[ArtStager] = []
+
+        def _capture(*args: object, art_stager: ArtStager, **kw: object) -> list:
+            seen.append(art_stager)
+            return []
+
+        monkeypatch.setattr("crater.cli.RealMbClient", lambda **kw: object())
+        monkeypatch.setattr("crater.cli.generate_diff", _capture)
+
+        result = cli("tags", "diff", "--track", str(track_id))
+
+        assert result.exit_code == 0
+        [stager] = seen
+        assert tuple(s.name for s in stager.sources) == names
+
+    def test_the_digital_step_is_not_warned_about_but_an_unknown_name_is(
+        self, cli: Callable[..., Result], tmp_path: Path, track_id: int
+    ) -> None:
+        config = tmp_path / "xdg" / "crater" / "config.toml"
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text(
+            '[tags.sources]\nalbum_art = ["coverartarchive-digital", "pinterest"]\n'
+        )
+
+        result = cli("tags", "diff", "--track", str(track_id))
+
+        assert result.exit_code == 0
+        assert "coverartarchive-digital" not in result.output
+        assert "warning: unknown tag source 'pinterest' (skipped)" in result.output
 
     def test_the_source_option_no_longer_exists(
         self, cli: Callable[..., Result], track_id: int

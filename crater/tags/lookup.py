@@ -67,6 +67,7 @@ from crater.tags.match import (
 from crater.tags.mb_filter import (
     artist_credit_join,
     date_sort_key,
+    digital_issue,
     earliest_release,
     payload_to_tags,
     remixer_credit,
@@ -617,6 +618,7 @@ def lookup_track(
     # iTunes and the art sources search on the file's own artist/title.
     mb_tags: dict[str, str | None] = {}
     release: dict[str, Any] | None = None
+    digital: dict[str, Any] | None = None
     recording_mbid: str | None = None
     duration_s = read_duration(path)
     if identity is not None:
@@ -633,6 +635,7 @@ def lookup_track(
             if pinned_id is None
             else next((r for r in found.candidates if r["id"] == pinned_id), None)
         )
+        digital = digital_issue(found.candidates, release)
         recording_mbid, payload = _carrier(found.pool, release)
         mb_tags = payload_to_tags(payload, release, earliest_mbid=earliest_mbid)
         if mb_tags["remixer"] is None:
@@ -652,7 +655,10 @@ def lookup_track(
         before=before,
         duration_s=duration_s,
         recording_mbid=recording_mbid,
-        release_mbid=release.get("id") if release else None,
+        digital_mbid=digital.get("id") if digital else None,
+        release_group_mbid=(
+            (release.get("release-group") or {}).get("id") if release else None
+        ),
     )
     if held:
         ctx.notes.append("release: held as a reissue, needs a pin")

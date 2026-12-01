@@ -87,11 +87,12 @@ class TestTagsSources:
 
 
 class TestArtSources:
-    def test_default_order_puts_the_cover_art_archive_first(self, xdg: Path) -> None:
+    def test_default_order_puts_the_digital_issue_first(self, xdg: Path) -> None:
         assert cfg_mod.tags_art_sources(cfg_mod.load()) == (
-            "coverartarchive",
+            "coverartarchive-digital",
             "deezer",
             "itunes",
+            "coverartarchive",
         )
 
     def test_override_replaces_the_order(self, xdg: Path) -> None:

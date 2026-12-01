@@ -533,7 +533,10 @@ class TestPooledRecordings:
         assert diff.after["release_mbid"] == "rel-2002"
         assert diff.after["earliest_mbid"] == "rel-2002"
         [ctx] = stager.asked
-        assert (ctx.recording_mbid, ctx.release_mbid) == ("rec-2002", "rel-2002")
+        assert (ctx.recording_mbid, ctx.release_group_mbid) == (
+            "rec-2002",
+            "rg-rel-2002",
+        )
 
     @pytest.mark.parametrize("first", ["rec-b", "rec-a"])
     def test_a_release_on_two_entries_proposes_the_lowest_id(
@@ -1661,7 +1664,7 @@ class TestArt:
 
         assert diff is not None
         assert diff.art == ArtChange(stager.staged, had_art=False)
-        assert [c.release_mbid for c in stager.asked] == ["rel-early"]
+        assert [c.release_group_mbid for c in stager.asked] == ["rg-rel-early"]
 
     def test_existing_art_is_left_alone(
         self, db: sqlite3.Connection, flac_with_tags: Path, tmp_path: Path

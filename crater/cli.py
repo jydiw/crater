@@ -28,7 +28,7 @@ from crater.tags.api import (
     unpin_track,
     write_diff_csv,
 )
-from crater.tags.art import ArtStager, CaaArtSource
+from crater.tags.art import ArtStager, CaaArtSource, CaaDigitalArtSource
 from crater.tags.enrich import (
     KNOWN_SOURCES,
     ArtSource,
@@ -60,6 +60,8 @@ def _art_sources(
     for name in names:
         if name == "coverartarchive":
             sources.append(CaaArtSource())
+        elif name == "coverartarchive-digital":
+            sources.append(CaaDigitalArtSource())
         elif name == "deezer":
             sources.append(DeezerArtSource(cache, limiter))
         elif name == "itunes":

@@ -37,7 +37,6 @@ def _ctx(**before: str | None) -> TrackContext:
         before={f: before.get(f) for f in TAGGABLE_FIELDS},
         duration_s=None,
         recording_mbid=None,
-        release_mbid=None,
     )
 
 

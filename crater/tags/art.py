@@ -1,12 +1,15 @@
 """Album art: fetch from an ordered list of sources, embed, strip, read back.
 
-Sources are tried in configured order — the Cover Art Archive first, then
-Deezer and iTunes, which carry the promo and DJ-pack singles MB has no release
-for — and the first one that hands back sniffable bytes wins. Art is staged to
-a file at diff time so the user can look at the image before approving the CSV;
-apply embeds the staged bytes, revert either strips the picture or re-embeds
-the bytes it stashed. Nothing here decodes an image — the magic bytes decide
-the format, because an embedded picture's declared mime routinely lies.
+Sources are tried in configured order — by default the Cover Art Archive's
+image for a digital issue in the chosen Release's release group, a clean master
+rather than a photo of a sleeve; then Deezer and iTunes, which carry the promo
+and DJ-pack singles MB has no release for; then the Cover Art Archive's image
+for the release group as a whole — and the first one that hands back sniffable
+bytes wins. Art is staged to a file at diff time so the user can look at the
+image before approving the CSV; apply embeds the staged bytes, revert either
+strips the picture or re-embeds the bytes it stashed. Nothing here decodes an
+image — the magic bytes decide the format, because an embedded picture's
+declared mime routinely lies.
 """
 
 from __future__ import annotations
@@ -34,11 +37,14 @@ from crater.tags.merge import TrackContext
 from crater.tags.ratelimit import RateLimiter
 
 CAA_RELEASE = "https://coverartarchive.org/release"
+CAA_RELEASE_GROUP = "https://coverartarchive.org/release-group"
 CAA_SOURCE = "coverartarchive"
+CAA_DIGITAL_SOURCE = "coverartarchive-digital"
 
 # Rate bucket and rps per art source. CAA's bucket name predates the source name.
 _ART_LIMITS: dict[str, tuple[str, float]] = {
     CAA_SOURCE: ("caa", CAA_RPS),
+    CAA_DIGITAL_SOURCE: ("caa", CAA_RPS),
     "deezer": ("deezer", DEEZER_RPS),
     "itunes": ("itunes", ITUNES_RPS),
 }
@@ -186,15 +192,31 @@ def fetch_bytes(
 
 @dataclass
 class CaaArtSource:
-    """The Cover Art Archive front cover for the release MB settled on."""
+    """The Cover Art Archive front cover for the chosen Release's release group."""
 
     name: str = CAA_SOURCE
 
     def find(self, ctx: TrackContext) -> ArtCandidate | None:
-        if not ctx.release_mbid:
+        if not ctx.release_group_mbid:
             return None
         return ArtCandidate(
-            self.name, ctx.release_mbid, f"{CAA_RELEASE}/{ctx.release_mbid}/front-500"
+            self.name,
+            ctx.release_group_mbid,
+            f"{CAA_RELEASE_GROUP}/{ctx.release_group_mbid}/front-500",
+        )
+
+
+@dataclass
+class CaaDigitalArtSource:
+    """The Cover Art Archive front cover of the Release group's digital issue."""
+
+    name: str = CAA_DIGITAL_SOURCE
+
+    def find(self, ctx: TrackContext) -> ArtCandidate | None:
+        if not ctx.digital_mbid:
+            return None
+        return ArtCandidate(
+            self.name, ctx.digital_mbid, f"{CAA_RELEASE}/{ctx.digital_mbid}/front-500"
         )
 
 
@@ -253,7 +275,7 @@ class ArtStager:
     def _get(self, candidate: ArtCandidate) -> bytes | None:
         bucket, rps = _ART_LIMITS.get(candidate.source, (candidate.source, 1.0))
         data = self.fetch(candidate.url, limiter=self.limiter, bucket=bucket, rps=rps)
-        if data is None and candidate.source == CAA_SOURCE:
+        if data is None and candidate.source in (CAA_SOURCE, CAA_DIGITAL_SOURCE):
             # Not every release has the 500px thumbnail; the full front does.
             data = self.fetch(
                 candidate.url.replace("front-500", "front"),

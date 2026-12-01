@@ -82,7 +82,6 @@ def _ctx(duration_s: float | None = 200.0, **before: str | None) -> TrackContext
         before={f: values.get(f) for f in TAGGABLE_FIELDS},
         duration_s=duration_s,
         recording_mbid="rec-abc",
-        release_mbid=None,
     )
 
 

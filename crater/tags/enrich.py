@@ -34,7 +34,9 @@ ITUNES_RPS = 0.3
 CAA_RPS = 1.0
 MB_RPS = 1.0
 
-KNOWN_SOURCES = frozenset({"musicbrainz", "deezer", "itunes", "coverartarchive"})
+KNOWN_SOURCES = frozenset(
+    {"musicbrainz", "deezer", "itunes", "coverartarchive", "coverartarchive-digital"}
+)
 
 # Configurable like a tag field in `[tags.sources]`, but never written to a tag.
 ART_FIELD = "album_art"

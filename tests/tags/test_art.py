@@ -16,9 +16,11 @@ import pytest
 
 from crater.tags.art import (
     CAA_RELEASE,
+    CAA_RELEASE_GROUP,
     ArtBlob,
     ArtStager,
     CaaArtSource,
+    CaaDigitalArtSource,
     StagedArt,
     embed_art,
     fetch_bytes,
@@ -35,8 +37,10 @@ PNG_A = b"\x89PNG\r\n\x1a\n" + b"payload A" * 4
 PNG_B = b"\x89PNG\r\n\x1a\n" + b"payload B" * 4
 JPEG_A = b"\xff\xd8\xff" + b"payload J" * 4
 
-FRONT_500 = f"{CAA_RELEASE}/rel-abc/front-500"
-FRONT = f"{CAA_RELEASE}/rel-abc/front"
+FRONT_500 = f"{CAA_RELEASE_GROUP}/rg-abc/front-500"
+FRONT = f"{CAA_RELEASE_GROUP}/rg-abc/front"
+DIGITAL_500 = f"{CAA_RELEASE}/rel-dig/front-500"
+DIGITAL_FRONT = f"{CAA_RELEASE}/rel-dig/front"
 DEEZER_COVER = "https://cdn.deezer.test/album/123/cover_xl.jpg"
 ITUNES_COVER = "https://is1.itunes.test/456/1200x1200bb.jpg"
 
@@ -73,13 +77,18 @@ class StubArtSource:
         return self.candidate
 
 
-def _ctx(release_mbid: str | None = "rel-abc") -> TrackContext:
+def _ctx(
+    *,
+    digital_mbid: str | None = None,
+    release_group_mbid: str | None = "rg-abc",
+) -> TrackContext:
     return TrackContext(
         path=Path("/tmp/track.flac"),
         before=dict.fromkeys(TAGGABLE_FIELDS),
         duration_s=200.0,
         recording_mbid="rec-abc",
-        release_mbid=release_mbid,
+        digital_mbid=digital_mbid,
+        release_group_mbid=release_group_mbid,
     )
 
 
@@ -224,16 +233,39 @@ class TestFetchBytes:
 
 
 class TestCaaArtSource:
-    def test_candidate_is_the_500px_front_under_the_bare_mbid(self) -> None:
+    def test_candidate_is_the_release_groups_500px_front(self) -> None:
         assert CaaArtSource().find(_ctx()) == ArtCandidate(
-            "coverartarchive", "rel-abc", FRONT_500
+            "coverartarchive", "rg-abc", FRONT_500
         )
 
-    def test_no_release_mbid_means_no_candidate(self, tmp_path: Path) -> None:
+    def test_no_release_group_means_no_candidate(self, tmp_path: Path) -> None:
         stager, fetch = _stager(tmp_path / "art", {FRONT_500: PNG_A})
 
-        assert stager.stage(_ctx(release_mbid=None)) is None
+        assert stager.stage(_ctx(release_group_mbid=None)) is None
         assert fetch.calls == []
+
+
+class TestCaaDigitalArtSource:
+    def test_candidate_is_the_digital_issues_500px_front(self) -> None:
+        assert CaaDigitalArtSource().find(_ctx(digital_mbid="rel-dig")) == (
+            ArtCandidate("coverartarchive-digital", "rel-dig", DIGITAL_500)
+        )
+
+    def test_no_digital_issue_means_no_candidate(self) -> None:
+        assert CaaDigitalArtSource().find(_ctx()) is None
+
+    def test_falls_back_to_front_in_the_caa_bucket(self, tmp_path: Path) -> None:
+        stager, fetch = _stager(
+            tmp_path / "art", {DIGITAL_FRONT: PNG_B}, [CaaDigitalArtSource()]
+        )
+
+        staged = stager.stage(_ctx(digital_mbid="rel-dig"))
+
+        assert staged == StagedArt(
+            tmp_path / "art" / "rel-dig.png", "coverartarchive-digital"
+        )
+        assert staged.path.read_bytes() == PNG_B
+        assert fetch.calls == [(DIGITAL_500, "caa", 1.0), (DIGITAL_FRONT, "caa", 1.0)]
 
 
 class TestArtStager:
@@ -242,27 +274,27 @@ class TestArtStager:
 
         staged = stager.stage(_ctx())
 
-        assert staged == StagedArt(tmp_path / "art" / "rel-abc.png", "coverartarchive")
+        assert staged == StagedArt(tmp_path / "art" / "rg-abc.png", "coverartarchive")
         assert staged.path.read_bytes() == PNG_A
         assert [(b, r) for _, b, r in fetch.calls] == [("caa", 1.0)]
 
     def test_jpeg_gets_a_jpg_extension(self, tmp_path: Path) -> None:
         stager, _ = _stager(tmp_path / "art", {FRONT_500: JPEG_A})
         assert stager.stage(_ctx()) == StagedArt(
-            tmp_path / "art" / "rel-abc.jpg", "coverartarchive"
+            tmp_path / "art" / "rg-abc.jpg", "coverartarchive"
         )
 
     def test_already_on_disk_is_never_fetched(self, tmp_path: Path) -> None:
         art_dir = tmp_path / "art"
         art_dir.mkdir()
-        (art_dir / "rel-abc.png").write_bytes(PNG_A)
+        (art_dir / "rg-abc.png").write_bytes(PNG_A)
         stager, fetch = _stager(art_dir, {FRONT_500: PNG_B})
 
         assert stager.stage(_ctx()) == StagedArt(
-            art_dir / "rel-abc.png", "coverartarchive"
+            art_dir / "rg-abc.png", "coverartarchive"
         )
         assert fetch.calls == []
-        assert (art_dir / "rel-abc.png").read_bytes() == PNG_A
+        assert (art_dir / "rg-abc.png").read_bytes() == PNG_A
 
     def test_falls_back_to_front_when_front_500_is_missing(
         self, tmp_path: Path
@@ -294,7 +326,7 @@ class TestArtStager:
 # ---------------------------------------------------------------------------
 
 
-CAA_CANDIDATE = ArtCandidate("coverartarchive", "rel-abc", FRONT_500)
+CAA_CANDIDATE = ArtCandidate("coverartarchive", "rg-abc", FRONT_500)
 DEEZER_CANDIDATE = ArtCandidate("deezer", "deezer-123", DEEZER_COVER)
 ITUNES_CANDIDATE = ArtCandidate("itunes", "itunes-456", ITUNES_COVER)
 
@@ -406,4 +438,64 @@ class TestSourceChain:
             ("caa", 1.0),
             ("deezer", 10.0),
             ("itunes", 0.3),
+        ]
+
+
+def _default_chain(
+    art_dir: Path, payloads: dict[str, bytes]
+) -> tuple[ArtStager, FakeFetch, list[StubArtSource]]:
+    """The default order, with stubbed shops so only the CAA steps build URLs."""
+    shops = [
+        StubArtSource("deezer", DEEZER_CANDIDATE),
+        StubArtSource("itunes", ITUNES_CANDIDATE),
+    ]
+    stager, fetch = _stager(
+        art_dir, payloads, [CaaDigitalArtSource(), *shops, CaaArtSource()]
+    )
+    return stager, fetch, shops
+
+
+class TestDefaultChain:
+    def test_the_digital_issue_comes_before_the_shops(self, tmp_path: Path) -> None:
+        stager, fetch, shops = _default_chain(
+            tmp_path / "art", {DIGITAL_500: PNG_A, DEEZER_COVER: PNG_B}
+        )
+
+        staged = stager.stage(_ctx(digital_mbid="rel-dig"))
+
+        assert staged == StagedArt(
+            tmp_path / "art" / "rel-dig.png", "coverartarchive-digital"
+        )
+        assert staged.path.read_bytes() == PNG_A
+        assert fetch.calls == [(DIGITAL_500, "caa", 1.0)]
+        assert [s.calls for s in shops] == [0, 0]
+
+    def test_without_a_digital_issue_deezer_is_asked_first(
+        self, tmp_path: Path
+    ) -> None:
+        stager, fetch, shops = _default_chain(
+            tmp_path / "art", {DEEZER_COVER: PNG_B, FRONT_500: PNG_A}
+        )
+
+        assert stager.stage(_ctx()) == StagedArt(
+            tmp_path / "art" / "deezer-123.png", "deezer"
+        )
+        assert fetch.urls == [DEEZER_COVER]
+        assert [s.calls for s in shops] == [1, 0]
+
+    def test_each_step_is_reached_only_when_the_one_before_finds_nothing(
+        self, tmp_path: Path
+    ) -> None:
+        stager, fetch, _ = _default_chain(tmp_path / "art", {FRONT: PNG_A})
+
+        staged = stager.stage(_ctx(digital_mbid="rel-dig"))
+
+        assert staged == StagedArt(tmp_path / "art" / "rg-abc.png", "coverartarchive")
+        assert fetch.calls == [
+            (DIGITAL_500, "caa", 1.0),
+            (DIGITAL_FRONT, "caa", 1.0),
+            (DEEZER_COVER, "deezer", 10.0),
+            (ITUNES_COVER, "itunes", 0.3),
+            (FRONT_500, "caa", 1.0),
+            (FRONT, "caa", 1.0),
         ]
