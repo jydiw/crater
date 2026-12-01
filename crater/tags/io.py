@@ -75,6 +75,7 @@ _ID3_NAMES: _TagTable = {
     "recording_mbid": ("UFID:http://musicbrainz.org", ()),
     "release_mbid": ("TXXX:MusicBrainz Album Id", ()),
     "earliest_mbid": ("TXXX:MusicBrainz Earliest Id", ()),
+    "source_note": ("TXXX:CRATER_SOURCES", ()),
 }
 
 _VORBIS_NAMES: _TagTable = {
@@ -94,6 +95,7 @@ _VORBIS_NAMES: _TagTable = {
     "recording_mbid": ("musicbrainz_trackid", ()),
     "release_mbid": ("musicbrainz_albumid", ()),
     "earliest_mbid": ("musicbrainz_earliestid", ()),
+    "source_note": ("crater_sources", ()),
 }
 
 
@@ -127,6 +129,7 @@ def _from_tag_values(values: dict[str, str | None]) -> TrackTags:
         recording_mbid=values["recording_mbid"],
         release_mbid=values["release_mbid"],
         earliest_mbid=values["earliest_mbid"],
+        source_note=values["source_note"],
     )
 
 
@@ -148,6 +151,7 @@ def _to_tag_values(tags: TrackTags) -> dict[str, str | None]:
         "recording_mbid": tags.recording_mbid,
         "release_mbid": tags.release_mbid,
         "earliest_mbid": tags.earliest_mbid,
+        "source_note": tags.source_note,
     }
 
 

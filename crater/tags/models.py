@@ -23,6 +23,7 @@ class TrackTags:
     recording_mbid: str | None = None
     release_mbid: str | None = None
     earliest_mbid: str | None = None
+    source_note: str | None = None
 
 
 # Fields written to/from file tags (ordered for CSV readability)
@@ -86,6 +87,9 @@ class TrackDiff:
     sources: dict[str, str] = field(default_factory=dict)
     art: ArtChange | None = None
     removals: list[Removal] = field(default_factory=list)
+    # Column -> checksum of the "after" cell as the diff wrote it; None when
+    # the CSV predates the proposed row.
+    proposed: dict[str, str] | None = None
 
     def changed_fields(self) -> list[tuple[str, str | None, str | None]]:
         return [

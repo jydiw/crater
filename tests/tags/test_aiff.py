@@ -157,7 +157,7 @@ def test_art_is_embedded_stashed_and_restored(
     blob = read_art(aiff_with_tags)
     assert blob is not None
     assert blob.data == staged_art.read_bytes()
-    [change] = ChangeRepo(db).get_by_track(track_id)
+    [change] = ChangeRepo(db).get_by_track(track_id, field="album_art")
     assert Path(change["old_value"]).read_bytes() == old_jpeg
 
     revert_batch(db, applied.batch_id)

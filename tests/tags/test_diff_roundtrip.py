@@ -132,7 +132,7 @@ class TestCsvRoundtrip:
         assert loaded[0].decision == "accept"
         assert loaded[0].confidence == "high"
 
-    def test_csv_has_two_rows_per_track(
+    def test_csv_has_a_before_and_an_after_row_per_track(
         self, db: sqlite3.Connection, flac_with_tags: Path, tmp_path: Path
     ) -> None:
         diff = _make_diff(1, flac_with_tags, title="X")
@@ -141,9 +141,10 @@ class TestCsvRoundtrip:
 
         with out.open(newline="") as f:
             rows = list(csv.DictReader(f))
-        assert len(rows) == 2
+        assert len(rows) == 3
         assert rows[0]["row_kind"] == "before"
         assert rows[1]["row_kind"] == "after"
+        assert rows[2]["row_kind"] == "proposed"
 
     def test_decision_only_on_after_row(
         self, db: sqlite3.Connection, flac_with_tags: Path, tmp_path: Path
@@ -222,7 +223,7 @@ class TestCsvRoundtrip:
 
         with out.open(newline="") as f:
             rows = list(csv.DictReader(f))
-        assert [r["row_kind"] for r in rows] == ["before", "after"]
+        assert [r["row_kind"] for r in rows] == ["before", "after", "proposed"]
 
     def test_source_row_names_the_winner_per_field(
         self, tmp_path: Path, flac_with_tags: Path
@@ -234,7 +235,12 @@ class TestCsvRoundtrip:
 
         with out.open(newline="") as f:
             rows = list(csv.DictReader(f))
-        assert [r["row_kind"] for r in rows] == ["before", "after", "source"]
+        assert [r["row_kind"] for r in rows] == [
+            "before",
+            "after",
+            "source",
+            "proposed",
+        ]
 
         source_row = rows[2]
         assert source_row["title"] == "musicbrainz"
@@ -246,7 +252,7 @@ class TestCsvRoundtrip:
             source_row[f] == "" for f in TAGGABLE_FIELDS if f not in diff.sources
         )
 
-    def test_source_row_is_invisible_to_read(
+    def test_source_row_reads_back_as_sources_only(
         self, tmp_path: Path, flac_with_tags: Path
     ) -> None:
         plain = _make_diff(1, flac_with_tags, title="X")
@@ -258,7 +264,10 @@ class TestCsvRoundtrip:
         write_diff_csv([plain], plain_out)
         write_diff_csv([with_sources], sourced_out)
 
-        assert read_diff_csv(sourced_out) == read_diff_csv(plain_out)
+        [sourced] = read_diff_csv(sourced_out)
+        assert sourced.sources == {"title": "musicbrainz"}
+        sourced.sources = {}
+        assert [sourced] == read_diff_csv(plain_out)
 
     def test_edited_after_cell_read_as_new_value(
         self, tmp_path: Path, flac_with_tags: Path
@@ -401,7 +410,12 @@ class TestCsvArt:
 
         with out.open(newline="") as f:
             rows = list(csv.DictReader(f))
-        assert [r["row_kind"] for r in rows] == ["before", "after", "source"]
+        assert [r["row_kind"] for r in rows] == [
+            "before",
+            "after",
+            "source",
+            "proposed",
+        ]
         assert rows[0]["album_art"] == "present"
         assert rows[1]["album_art"] == str(staged_art)
         assert rows[2]["album_art"] == "coverartarchive"
@@ -697,7 +711,12 @@ class TestCsvRemovals:
             rows = list(reader)
         assert reader.fieldnames is not None
         assert reader.fieldnames[-2:] == ["removals", "album_art"]
-        assert [r["row_kind"] for r in rows] == ["before", "after", "source"]
+        assert [r["row_kind"] for r in rows] == [
+            "before",
+            "after",
+            "source",
+            "proposed",
+        ]
         assert rows[0]["removals"] == ""
         assert rows[1]["removals"] == "organization = Old Label\ncatalogid = OLD-001"
         assert rows[2]["removals"] == ""

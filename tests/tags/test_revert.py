@@ -277,7 +277,7 @@ class TestRevertArt:
 
         result = revert_batch(db, applied.batch_id)
 
-        assert result.reverted == 1
+        assert result.reverted == 2  # the art and the source note
         assert read_art(flac_with_tags) is None
 
     def test_restores_the_stashed_image_byte_for_byte(
@@ -292,7 +292,7 @@ class TestRevertArt:
 
         result = revert_batch(db, applied.batch_id)
 
-        assert result.reverted == 1
+        assert result.reverted == 2  # the art and the source note
         blob = read_art(flac_with_tags)
         assert blob is not None
         assert sha256(blob.data).digest() == sha256(EXISTING_JPEG).digest()
@@ -311,7 +311,7 @@ class TestRevertArt:
         result = revert_batch(db, applied.batch_id)
 
         assert result.skipped_drift == [(track_id, "album_art")]
-        assert result.reverted == 0
+        assert result.reverted == 1  # the source note alone
         blob = read_art(flac_with_tags)
         assert blob is not None
         assert blob.data == FOREIGN_PNG
@@ -343,7 +343,7 @@ class TestRevertArt:
 
         redone = revert_batch(db, undone.batch_id)
 
-        assert redone.reverted == 1
+        assert redone.reverted == 2  # the art and the source note
         assert redone.skipped_drift == []
         blob = read_art(flac_with_tags)
         assert blob is not None
@@ -359,13 +359,15 @@ class TestRevertArt:
     ) -> None:
         embed_art(flac_with_tags, ArtBlob(EXISTING_JPEG, "image/jpeg"))
         applied = apply_change(art=ArtChange(staged_art, had_art=True))
-        stash = Path(ChangeRepo(db).get_by_track(track_id)[0]["old_value"])
+        stash = Path(
+            ChangeRepo(db).get_by_track(track_id, field="album_art")[0]["old_value"]
+        )
         stash.unlink()
 
         result = revert_batch(db, applied.batch_id)
 
         assert result.skipped_drift == [(track_id, "album_art (stash file missing)")]
-        assert result.reverted == 0
+        assert result.reverted == 1  # the source note alone
         blob = read_art(flac_with_tags)
         assert blob is not None
         assert blob.data == staged_art.read_bytes()

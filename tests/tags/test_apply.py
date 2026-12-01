@@ -347,7 +347,7 @@ class TestApplyArt:
 
         result = self._apply(db, diff, tmp_path)
 
-        assert result.applied == 1
+        assert result.applied == 2  # the art and the source note
         blob = read_art(flac_with_tags)
         assert blob is not None
         assert blob.data == staged_art.read_bytes()
@@ -365,9 +365,9 @@ class TestApplyArt:
         self._apply(db, diff, tmp_path)
 
         changes = ChangeRepo(db).get_by_track(track_id)
-        assert [c["field"] for c in changes] == ["album_art"]
-        assert changes[0]["old_value"] is None
-        assert changes[0]["new_value"] == str(staged_art)
+        assert [c["field"] for c in changes] == ["source_note", "album_art"]
+        assert changes[1]["old_value"] is None
+        assert changes[1]["new_value"] == str(staged_art)
 
     def test_replacement_stashes_the_old_image(
         self,
@@ -382,7 +382,7 @@ class TestApplyArt:
 
         result = self._apply(db, diff, tmp_path)
 
-        change = ChangeRepo(db).get_by_track(track_id)[0]
+        change = ChangeRepo(db).get_by_track(track_id, field="album_art")[0]
         stash_dir = staged_art.parent / "stash"
         assert change["old_value"] == str(
             stash_dir / f"{track_id}-{result.batch_id}.jpg"
@@ -457,7 +457,7 @@ class TestApplyArt:
 
         result = self._apply(db, diff, tmp_path, dry_run=True)
 
-        assert result.applied == 1
+        assert result.applied == 2  # the art and the source note
         assert result.batch_id == 0
         assert read_art(flac_with_tags) is None
         assert BatchRepo(db).get_by_id(1) is None

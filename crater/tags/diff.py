@@ -5,7 +5,9 @@ taggable field. Per-track decision/confidence/notes on the "after" row, and
 its removals: one `name = text` per line; deleting a line rejects it. In the
 name and the text, a backslash is written as `\\\\`, a line feed as `\\n` and a
 carriage return as `\\r`, so a multi-line comment stays on its one line; in the
-name, `=` is also written as `\\=`.
+name, `=` is also written as `\\=`. A last row per track (row_kind=proposed)
+holds a short checksum of each non-empty "after" cell, so apply can tell a
+value edited by hand from the one the diff proposed.
 
 Semantics:
   before = current file state (what's already in your file)
@@ -19,6 +21,7 @@ import csv
 import re
 import sqlite3
 from collections.abc import Callable, Iterable
+from hashlib import sha256
 from pathlib import Path
 
 from crater.db.repo import TrackRepo
@@ -48,6 +51,13 @@ _META_FIELDS: tuple[str, ...] = (
 _CSV_FIELDS: tuple[str, ...] = (
     _META_FIELDS + TAGGABLE_FIELDS + ("removals", "album_art")
 )
+_PROPOSED_FIELDS: tuple[str, ...] = TAGGABLE_FIELDS + ("album_art",)
+
+
+def checksum(text: str) -> str:
+    """Short checksum of a CSV cell; the leading letter keeps a spreadsheet
+    from reading it as a number. Empty text gives an empty checksum."""
+    return f"c{sha256(text.encode('utf-8')).hexdigest()[:8]}" if text else ""
 
 
 def _tags_to_dict(tags: TrackTags) -> dict[str, str | None]:
@@ -143,6 +153,7 @@ def write_diff_csv(diffs: list[TrackDiff], out: Path) -> None:
             writer.writerow(_row_dict(d, "after"))
             if d.sources or d.art:
                 writer.writerow(_source_row_dict(d))
+            writer.writerow(_proposed_row_dict(d))
 
 
 def _art_cell(d: TrackDiff, kind: str) -> str:
@@ -223,6 +234,13 @@ def _source_row_dict(d: TrackDiff) -> dict[str, object]:
     return row
 
 
+def _proposed_row_dict(d: TrackDiff) -> dict[str, object]:
+    after = _row_dict(d, "after")
+    row = _row_dict(d, "proposed")
+    row.update({c: checksum(str(after[c])) for c in _PROPOSED_FIELDS})
+    return row
+
+
 def read_diff_csv(path: Path) -> list[TrackDiff]:
     pairs: dict[int, dict[str, dict[str, str]]] = {}
 
@@ -234,7 +252,7 @@ def read_diff_csv(path: Path) -> list[TrackDiff]:
             except (ValueError, KeyError):
                 continue
             kind = (rec.get("row_kind") or "").strip()
-            if kind not in ("before", "after"):
+            if kind not in ("before", "after", "source", "proposed"):
                 continue
             pairs.setdefault(track_id, {})[kind] = rec
 
@@ -244,6 +262,8 @@ def read_diff_csv(path: Path) -> list[TrackDiff]:
             continue
         before_rec = kinds["before"]
         after_rec = kinds["after"]
+        source_rec = kinds.get("source", {})
+        proposed_rec = kinds.get("proposed")
 
         decision = (after_rec.get("decision") or "review").strip()
         if decision not in ("accept", "reject", "review"):
@@ -257,8 +277,13 @@ def read_diff_csv(path: Path) -> list[TrackDiff]:
         after = {f: (after_rec.get(f) or None) for f in TAGGABLE_FIELDS}
 
         staged = (after_rec.get("album_art") or "").strip()
+        art_source = (source_rec.get("album_art") or "").strip()
         art = (
-            ArtChange(Path(staged), had_art=before_rec.get("album_art") == "present")
+            ArtChange(
+                Path(staged),
+                had_art=before_rec.get("album_art") == "present",
+                source=art_source or "csv-apply",
+            )
             if staged
             else None
         )
@@ -272,8 +297,14 @@ def read_diff_csv(path: Path) -> list[TrackDiff]:
                 before=before,
                 after=after,
                 notes=after_rec.get("notes", ""),
+                sources={f: v for f in TAGGABLE_FIELDS if (v := source_rec.get(f))},
                 art=art,
                 removals=_parse_removals(after_rec.get("removals") or ""),
+                proposed=(
+                    None
+                    if proposed_rec is None
+                    else {c: v for c in _PROPOSED_FIELDS if (v := proposed_rec.get(c))}
+                ),
             )
         )
 

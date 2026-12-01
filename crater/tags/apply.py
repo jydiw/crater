@@ -12,10 +12,17 @@ from pathlib import Path
 
 from crater.db.repo import BatchRepo, ChangeRepo, TrackRepo
 from crater.tags.art import _EXT, ArtBlob, embed_art, read_art, sniff_mime
-from crater.tags.diff import read_diff_csv
+from crater.tags.diff import checksum, read_diff_csv
 from crater.tags.errors import TagIOError
 from crater.tags.io import read_tags, remove_tags, write_tags
-from crater.tags.models import REMOVED_PREFIX, ApplyResult, Removal, TrackDiff
+from crater.tags.models import (
+    REMOVED_PREFIX,
+    TAGGABLE_FIELDS,
+    ApplyResult,
+    Removal,
+    TrackDiff,
+    TrackTags,
+)
 from crater.tags.values import apply_changes_to_tags, current_str, to_db_value
 
 
@@ -44,6 +51,59 @@ def apply_diff(
         _apply_track(conn, d, batch_id, dry_run=dry_run, force=force, result=result)
 
     return result
+
+
+def _source_of(d: TrackDiff, column: str, after: str | None) -> str:
+    """The Source a value applied now came from: `manual` when its cell no
+    longer matches what the diff proposed, `csv-apply` when the CSV cannot
+    tell (written before the proposed row, or no Source named)."""
+    if d.proposed is None:
+        return "csv-apply"
+    if checksum(after or "") != d.proposed.get(column, ""):
+        return "manual"
+    if column == "album_art":
+        assert d.art is not None
+        return d.art.source
+    return d.sources.get(column, "csv-apply")
+
+
+_NOTE_FIELDS = (*TAGGABLE_FIELDS, "album_art")
+
+
+def _source_note(
+    conn: sqlite3.Connection,
+    track_id: int,
+    current_tags: TrackTags,
+    applied: list[tuple[str, str]],
+) -> str | None:
+    """The note after this apply: the file's note, less fields changed outside
+    crater since, updated with the fields applied now. `csv-apply` names no
+    Source, so it takes a field out of the note."""
+    entries: dict[str, str] = {}
+    for part in (current_tags.source_note or "").split(";"):
+        source, sep, names = part.partition(":")
+        for name in names.split(",") if sep and source.strip() else []:
+            if name.strip() in _NOTE_FIELDS:
+                entries[name.strip()] = source.strip()
+
+    row = TrackRepo(conn).get_by_id(track_id)
+    assert row is not None
+    stored = TrackTags(**{f: row[f] for f in TAGGABLE_FIELDS})
+    for f in TAGGABLE_FIELDS:
+        if f in entries and current_str(current_tags, f) != current_str(stored, f):
+            del entries[f]
+
+    for f, source in applied:
+        if source == "csv-apply":
+            entries.pop(f, None)
+        else:
+            entries[f] = source
+
+    by_source: dict[str, list[str]] = {}
+    for f in _NOTE_FIELDS:
+        if f in entries:
+            by_source.setdefault(entries[f], []).append(f)
+    return "; ".join(f"{s}: {', '.join(fs)}" for s, fs in by_source.items()) or None
 
 
 def _plan_art(d: TrackDiff, *, force: bool, result: ApplyResult) -> ArtBlob | None:
@@ -103,16 +163,17 @@ def _apply_track(
         return
 
     updates: dict[str, str | None] = {}
-    history: list[tuple[str, str | None, str | None]] = []
+    history: list[tuple[str, str | None, str | None, str]] = []
     needs_file_write = False
 
     for field_name, before_val, after_val in d.changed_fields():
         current = current_str(current_tags, field_name)
+        row = (field_name, before_val, after_val, _source_of(d, field_name, after_val))
 
         if current == after_val:
             # File already has the target value; DB-only sync.
             updates[field_name] = after_val
-            history.append((field_name, before_val, after_val))
+            history.append(row)
             continue
 
         if current != before_val and not force:
@@ -122,7 +183,7 @@ def _apply_track(
         # File needs updating to reach after_val.
         needs_file_write = True
         updates[field_name] = after_val
-        history.append((field_name, before_val, after_val))
+        history.append(row)
 
     art_blob = None if d.art is None else _plan_art(d, force=force, result=result)
 
@@ -139,6 +200,19 @@ def _apply_track(
 
     if not updates and art_blob is None and not performed:
         return
+
+    art_source = ""
+    if updates or art_blob is not None:
+        applied = [(f, source) for f, _, _, source in history]
+        if art_blob is not None:
+            assert d.art is not None
+            art_source = _source_of(d, "album_art", str(d.art.staged))
+            applied.append(("album_art", art_source))
+        note = _source_note(conn, d.track_id, current_tags, applied)
+        if note != current_tags.source_note:
+            needs_file_write = True
+            updates["source_note"] = note
+            history.append(("source_note", current_tags.source_note, note, "csv-apply"))
 
     if dry_run:
         result.applied += (
@@ -162,7 +236,7 @@ def _apply_track(
             return
 
     if art_blob is not None:
-        history.append(_embed_art_change(d, art_blob, batch_id))
+        history.append((*_embed_art_change(d, art_blob, batch_id), art_source))
 
     db_updates: dict[str, object] = {f: to_db_value(f, v) for f, v in updates.items()}
     repo = TrackRepo(conn)
@@ -172,9 +246,9 @@ def _apply_track(
         repo.mark_reviewed(d.track_id, int(time.time()))
 
     change_repo = ChangeRepo(conn)
-    for field_name, before_val, after_val in history:
+    for field_name, before_val, after_val, source in history:
         change_repo.insert_row(
-            d.track_id, field_name, before_val, after_val, "csv-apply", batch_id
+            d.track_id, field_name, before_val, after_val, source, batch_id
         )
     _log_removals(conn, d.track_id, performed, batch_id)
 
