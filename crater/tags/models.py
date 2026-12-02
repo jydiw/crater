@@ -24,6 +24,9 @@ class TrackTags:
     release_mbid: str | None = None
     earliest_mbid: str | None = None
     source_note: str | None = None
+    # The album tag's text as the file holds it, Catalog number prefix and all;
+    # file-only, so two tags with the same fields compare equal.
+    album_tag: str | None = field(default=None, compare=False)
 
 
 # Fields written to/from file tags (ordered for CSV readability)

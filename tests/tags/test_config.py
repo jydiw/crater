@@ -203,3 +203,62 @@ class TestCleanup:
             "traxsource.com",
         )
         assert cfg_mod.tags_cleanup_stamps(cfg) == ()
+
+
+class TestAlbumPrefix:
+    def test_the_default_is_the_catalog_number_then_the_album(self, xdg: Path) -> None:
+        assert cfg_mod.tags_album_prefix(cfg_mod.load()) == "{catno} {album}"
+
+    def test_the_switch_turns_the_prefix_off(self, xdg: Path) -> None:
+        _write_config(xdg, "[tags]\nalbum_prefix = false\n")
+        assert cfg_mod.tags_album_prefix(cfg_mod.load()) is None
+
+    def test_a_custom_format_is_returned(self, xdg: Path) -> None:
+        _write_config(xdg, '[tags]\nalbum_prefix_format = "[{catno}] {album}"\n')
+        assert cfg_mod.tags_album_prefix(cfg_mod.load()) == "[{catno}] {album}"
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            '"{album}"',
+            '"{catno}"',
+            '"{catno} {catno} {album}"',
+            '"{catno} {album} {album}"',
+            '"{catno} {album} {year}"',
+            '"{catno!z} {album}"',
+            '"{catno} {album"',
+            '"{catno} {album} {0}"',
+            '"{catno} {album}}"',
+            "3",
+        ],
+        ids=[
+            "no-catno",
+            "no-album",
+            "two-catno",
+            "two-album",
+            "unknown-name",
+            "bad-conversion",
+            "unclosed",
+            "positional",
+            "stray-brace",
+            "not-a-string",
+        ],
+    )
+    def test_a_bad_format_is_an_error(self, xdg: Path, value: str) -> None:
+        _write_config(xdg, f"[tags]\nalbum_prefix_format = {value}\n")
+        with pytest.raises(ConfigError, match=r"tags\.album_prefix_format"):
+            cfg_mod.tags_album_prefix(cfg_mod.load())
+
+    def test_a_non_bool_switch_is_an_error(self, xdg: Path) -> None:
+        _write_config(xdg, '[tags]\nalbum_prefix = "no"\n')
+        with pytest.raises(ConfigError, match=r"tags\.album_prefix must be"):
+            cfg_mod.tags_album_prefix(cfg_mod.load())
+
+    def test_the_scaffolded_config_shows_both_keys_and_loads_to_the_default(
+        self, xdg: Path
+    ) -> None:
+        cfg_mod.load()
+        template = (xdg / "crater" / "config.toml").read_text()
+        assert "# album_prefix = true" in template
+        assert '# album_prefix_format = "{catno} {album}"' in template
+        assert cfg_mod.tags_album_prefix(cfg_mod.load()) == "{catno} {album}"

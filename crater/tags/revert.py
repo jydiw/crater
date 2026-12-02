@@ -26,7 +26,13 @@ from pathlib import Path
 from crater.db.repo import BatchRepo, ChangeRepo, TrackRepo
 from crater.tags.art import ArtBlob, embed_art, read_art, sniff_mime, strip_art
 from crater.tags.errors import CraterError, TagIOError
-from crater.tags.io import read_tags, remove_tags, restore_tags, write_tags
+from crater.tags.io import (
+    DEFAULT_ALBUM_PREFIX,
+    read_bare,
+    remove_tags,
+    restore_tags,
+    write_tags,
+)
 from crater.tags.models import REMOVED_PREFIX, Removal, RevertResult
 from crater.tags.values import apply_changes_to_tags, current_str, to_db_value
 
@@ -37,6 +43,7 @@ def revert_batch(
     *,
     dry_run: bool = False,
     force: bool = False,
+    album_prefix: str | None = DEFAULT_ALBUM_PREFIX,
 ) -> RevertResult:
     if BatchRepo(conn).get_by_id(batch_id) is None:
         raise CraterError(f"unknown batch: {batch_id}")
@@ -58,6 +65,7 @@ def revert_batch(
             new_batch_id,
             dry_run=dry_run,
             force=force,
+            album_prefix=album_prefix,
             result=result,
         )
     return result
@@ -108,6 +116,7 @@ def _revert_track(
     *,
     dry_run: bool,
     force: bool,
+    album_prefix: str | None,
     result: RevertResult,
 ) -> None:
     row = TrackRepo(conn).get_by_id(track_id)
@@ -121,7 +130,7 @@ def _revert_track(
         return
 
     try:
-        current_tags = read_tags(path)
+        current_tags = read_bare(path, album_prefix, row["album"])
     except TagIOError as exc:
         result.errors.append(f"{path}: {exc}")
         return
@@ -182,7 +191,7 @@ def _revert_track(
 
     if updates:
         try:
-            write_tags(path, apply_changes_to_tags(current_tags, updates))
+            write_tags(path, apply_changes_to_tags(current_tags, updates), album_prefix)
         except TagIOError as exc:
             result.errors.append(f"{path}: file write failed: {exc}")
             # The restores and re-removals are already saved; log them so they
@@ -193,7 +202,9 @@ def _revert_track(
     for change in art_changes:
         _restore_art(path, change)
 
-    db_updates: dict[str, object] = {f: to_db_value(f, v) for f, v in updates.items()}
+    db_updates: dict[str, object] = {
+        f: to_db_value(f, v) for f, v in updates.items() if f != "album_tag"
+    }
     TrackRepo(conn).update_tags(track_id, db_updates)
 
     _log(conn, track_id, history + removal_history, batch_id, result)

@@ -657,7 +657,7 @@ class TestApplyRemovals:
         apply_change,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        def _fail(path: Path, tags: TrackTags) -> None:
+        def _fail(path: Path, tags: TrackTags, album_prefix: str | None) -> None:
             raise TagIOError("disk full")
 
         monkeypatch.setattr("crater.tags.apply.write_tags", _fail)

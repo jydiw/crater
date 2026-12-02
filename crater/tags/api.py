@@ -17,6 +17,7 @@ from crater.tags.diff import write_diff_csv as _write_diff_csv
 from crater.tags.enrich import MbGenreFetcher
 from crater.tags.history import format_history as _format_history
 from crater.tags.history import track_history as _track_history
+from crater.tags.io import DEFAULT_ALBUM_PREFIX
 from crater.tags.lookup import LookupConfig, MbClient
 from crater.tags.merge import MetadataSource
 from crater.tags.models import ApplyResult, HistoryEntry, RevertResult, TrackDiff
@@ -67,8 +68,11 @@ def apply_diff(
     *,
     dry_run: bool = False,
     force: bool = False,
+    album_prefix: str | None = DEFAULT_ALBUM_PREFIX,
 ) -> ApplyResult:
-    return _apply_diff(conn, csv_path, dry_run=dry_run, force=force)
+    return _apply_diff(
+        conn, csv_path, dry_run=dry_run, force=force, album_prefix=album_prefix
+    )
 
 
 def revert_batch(
@@ -77,8 +81,11 @@ def revert_batch(
     *,
     dry_run: bool = False,
     force: bool = False,
+    album_prefix: str | None = DEFAULT_ALBUM_PREFIX,
 ) -> RevertResult:
-    return _revert_batch(conn, batch_id, dry_run=dry_run, force=force)
+    return _revert_batch(
+        conn, batch_id, dry_run=dry_run, force=force, album_prefix=album_prefix
+    )
 
 
 def find_track(conn: sqlite3.Connection, ref: str) -> sqlite3.Row:

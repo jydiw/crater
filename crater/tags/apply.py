@@ -14,7 +14,14 @@ from crater.db.repo import BatchRepo, ChangeRepo, TrackRepo
 from crater.tags.art import _EXT, ArtBlob, embed_art, read_art, sniff_mime
 from crater.tags.diff import checksum, read_diff_csv
 from crater.tags.errors import TagIOError
-from crater.tags.io import read_tags, remove_tags, write_tags
+from crater.tags.io import (
+    DEFAULT_ALBUM_PREFIX,
+    album_landing,
+    join_album,
+    read_bare,
+    remove_tags,
+    write_tags,
+)
 from crater.tags.models import (
     REMOVED_PREFIX,
     TAGGABLE_FIELDS,
@@ -32,6 +39,7 @@ def apply_diff(
     *,
     dry_run: bool = False,
     force: bool = False,
+    album_prefix: str | None = DEFAULT_ALBUM_PREFIX,
 ) -> ApplyResult:
     diffs = read_diff_csv(csv_path)
 
@@ -48,7 +56,15 @@ def apply_diff(
     result = ApplyResult(batch_id=batch_id, skipped_review=skipped_review)
 
     for d in actionable:
-        _apply_track(conn, d, batch_id, dry_run=dry_run, force=force, result=result)
+        _apply_track(
+            conn,
+            d,
+            batch_id,
+            dry_run=dry_run,
+            force=force,
+            album_prefix=album_prefix,
+            result=result,
+        )
 
     return result
 
@@ -150,14 +166,18 @@ def _apply_track(
     *,
     dry_run: bool,
     force: bool,
+    album_prefix: str | None,
     result: ApplyResult,
 ) -> None:
     if not d.path.exists():
         result.skipped_missing.append(d.track_id)
         return
 
+    track_row = TrackRepo(conn).get_by_id(d.track_id)
     try:
-        current_tags = read_tags(d.path)
+        current_tags = read_bare(
+            d.path, album_prefix, None if track_row is None else track_row["album"]
+        )
     except TagIOError as exc:
         result.errors.append(f"{d.path}: {exc}")
         return
@@ -185,6 +205,21 @@ def _apply_track(
         updates[field_name] = after_val
         history.append(row)
 
+    # An album tag in another shape than the configured one is rewritten as
+    # text, so revert can put that exact text back.
+    file_text = current_tags.album_tag
+    if file_text != join_album(
+        album_prefix, current_tags.catalog_number, current_tags.album
+    ):
+        landing_tags = apply_changes_to_tags(current_tags, updates)
+        landing = album_landing(
+            album_prefix, current_tags, landing_tags.catalog_number, landing_tags.album
+        )
+        if landing != file_text:
+            needs_file_write = True
+            updates["album_tag"] = landing
+            history.append(("album_tag", file_text, landing, "csv-apply"))
+
     art_blob = None if d.art is None else _plan_art(d, force=force, result=result)
 
     performed: list[Removal] = list(d.removals)
@@ -202,8 +237,8 @@ def _apply_track(
         return
 
     art_source = ""
-    if updates or art_blob is not None:
-        applied = [(f, source) for f, _, _, source in history]
+    applied = [(f, source) for f, _, _, source in history if f != "album_tag"]
+    if applied or art_blob is not None:
         if art_blob is not None:
             assert d.art is not None
             art_source = _source_of(d, "album_art", str(d.art.staged))
@@ -226,7 +261,7 @@ def _apply_track(
     if needs_file_write or performed:
         updated_tags = apply_changes_to_tags(current_tags, updates)
         try:
-            write_tags(d.path, updated_tags)
+            write_tags(d.path, updated_tags, album_prefix)
         except TagIOError as exc:
             result.errors.append(f"{d.path}: file write failed: {exc}")
             # The removals are already saved; their rows keep them revertible.
@@ -238,11 +273,14 @@ def _apply_track(
     if art_blob is not None:
         history.append((*_embed_art_change(d, art_blob, batch_id), art_source))
 
-    db_updates: dict[str, object] = {f: to_db_value(f, v) for f, v in updates.items()}
+    db_updates: dict[str, object] = {
+        f: to_db_value(f, v) for f, v in updates.items() if f != "album_tag"
+    }
     repo = TrackRepo(conn)
     repo.update_tags(d.track_id, db_updates)
-    # Removals alone review nothing: the Track still needs its lookup.
-    if history:
+    # Removals alone review nothing, nor does a reshaped album tag: the Track
+    # still needs its lookup.
+    if any(f != "album_tag" for f, *_ in history):
         repo.mark_reviewed(d.track_id, int(time.time()))
 
     change_repo = ChangeRepo(conn)

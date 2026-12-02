@@ -27,7 +27,7 @@ from pathlib import Path
 from crater.db.repo import TrackRepo
 from crater.tags.art import ArtStager
 from crater.tags.enrich import MbGenreFetcher
-from crater.tags.io import detect_format, read_tags
+from crater.tags.io import DEFAULT_ALBUM_PREFIX, detect_format, read_tags
 from crater.tags.lookup import LookupConfig, MbClient, lookup_track
 from crater.tags.merge import MetadataSource
 from crater.tags.models import (
@@ -64,7 +64,11 @@ def _tags_to_dict(tags: TrackTags) -> dict[str, str | None]:
     return {f: current_str(tags, f) for f in TAGGABLE_FIELDS}
 
 
-def _register_track(conn: sqlite3.Connection, path: Path) -> int:
+def _register_track(
+    conn: sqlite3.Connection,
+    path: Path,
+    album_prefix: str | None = DEFAULT_ALBUM_PREFIX,
+) -> int:
     """Ensure track is in the DB; populate tag fields from file on first insert.
 
     Returns the track_id.
@@ -83,7 +87,7 @@ def _register_track(conn: sqlite3.Connection, path: Path) -> int:
         acquired_at=acquired_at,
         fmt=detect_format(path),
     )
-    file_tags = read_tags(path)
+    file_tags = read_tags(path, album_prefix)
     repo.update_tags(track_id, {f: getattr(file_tags, f) for f in TAGGABLE_FIELDS})
     return track_id
 
@@ -104,18 +108,18 @@ def generate_diff(
     before = current file state; after = MB proposals.
     If `client` is None, only registration happens and no diffs are returned.
     """
+    cfg = lookup_cfg or LookupConfig()
     registered: list[tuple[int, Path]] = []
     for path in paths:
         path = path.resolve()
         if not path.exists():
             continue
-        tid = _register_track(conn, path)
+        tid = _register_track(conn, path, cfg.album_prefix)
         registered.append((tid, path))
 
     if client is None or not registered:
         return []
 
-    cfg = lookup_cfg or LookupConfig()
     repo = TrackRepo(conn)
     diffs: list[TrackDiff] = []
     total = len(registered)

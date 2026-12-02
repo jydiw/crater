@@ -585,7 +585,7 @@ class TestRevertRemovals:
     ) -> None:
         applied = apply_change(removals=[_OLD_LABEL], title="New Title")
 
-        def _fail(path: Path, tags: TrackTags) -> None:
+        def _fail(path: Path, tags: TrackTags, album_prefix: str | None) -> None:
             raise TagIOError("disk full")
 
         monkeypatch.setattr("crater.tags.revert.write_tags", _fail)

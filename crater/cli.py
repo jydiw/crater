@@ -190,6 +190,7 @@ def tags_diff(
         field_sources=field_sources,
         keep_sites=cfg_mod.tags_cleanup_keep_sites(crater_cfg),
         stamps=cfg_mod.tags_cleanup_stamps(crater_cfg),
+        album_prefix=cfg_mod.tags_album_prefix(crater_cfg),
     )
     limiter = RateLimiter()
     client = RealMbClient(acoustid_key=acoustid_key, rate_limiter=limiter)
@@ -257,6 +258,11 @@ def tags_apply(
     if not csv_file.exists():
         click.echo(f"error: CSV not found: {csv_file}", err=True)
         sys.exit(1)
+    try:
+        album_prefix = cfg_mod.tags_album_prefix(ctx.obj["cfg"])
+    except CraterError as exc:
+        click.echo(f"error: {exc}", err=True)
+        sys.exit(1)
 
     diffs = read_diff_csv(csv_file)
     actionable = [d for d in diffs if d.decision == "accept"]
@@ -270,7 +276,13 @@ def tags_apply(
         click.confirm("proceed?", abort=True)
 
     conn = open_db(db_path)
-    result = apply_diff(conn, csv_file, dry_run=dry_run, force=force)
+    result = apply_diff(
+        conn,
+        csv_file,
+        dry_run=dry_run,
+        force=force,
+        album_prefix=album_prefix,
+    )
     conn.close()
 
     if dry_run:
@@ -329,7 +341,13 @@ def tags_revert(ctx: click.Context, batch_id: int, dry_run: bool, force: bool) -
 
     conn = open_db(db_path)
     try:
-        result = revert_batch(conn, batch_id, dry_run=dry_run, force=force)
+        result = revert_batch(
+            conn,
+            batch_id,
+            dry_run=dry_run,
+            force=force,
+            album_prefix=cfg_mod.tags_album_prefix(ctx.obj["cfg"]),
+        )
     except CraterError as exc:
         click.echo(f"error: {exc}", err=True)
         sys.exit(1)

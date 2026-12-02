@@ -1,7 +1,8 @@
 """MusicBrainz + AcoustID lookup orchestration.
 
 Flow per track:
-  1. If `tags_reviewed_at` is set on the DB row → skip entirely. An unpinned
+  1. If `tags_reviewed_at` is set on the DB row → no lookup; only an album
+     tag out of the configured prefix shape is proposed for rewriting. An unpinned
      Reissue (`match.is_reissue` on the file's own title and album) is held:
      no identity, enricher or art request, and its row carries only the hold
      note and the comment removals of step 6.
@@ -53,8 +54,15 @@ from crater.tags.enrich import (
     MbSource,
     get_json,
 )
-from crater.tags.errors import MBLookupError
-from crater.tags.io import comment_values, old_copies, read_duration, read_tags
+from crater.tags.errors import MBLookupError, TagIOError
+from crater.tags.io import (
+    DEFAULT_ALBUM_PREFIX,
+    album_landing,
+    comment_values,
+    old_copies,
+    read_bare,
+    read_duration,
+)
 from crater.tags.match import (
     artists_match,
     duration_close,
@@ -86,6 +94,7 @@ from crater.tags.models import (
     Decision,
     Removal,
     TrackDiff,
+    TrackTags,
 )
 from crater.tags.ratelimit import RateLimiter
 from crater.tags.values import current_str
@@ -146,6 +155,7 @@ class LookupConfig:
     )
     keep_sites: tuple[str, ...] = DEFAULT_KEEP_SITES
     stamps: tuple[str, ...] = ()
+    album_prefix: str | None = DEFAULT_ALBUM_PREFIX
 
 
 # ---------------------------------------------------------------------------
@@ -273,9 +283,52 @@ class RealMbClient:
 # ---------------------------------------------------------------------------
 
 
-def _current_str_dict(path: Path) -> dict[str, str | None]:
-    tags = read_tags(path)
+def _current_str_dict(tags: TrackTags) -> dict[str, str | None]:
     return {f: current_str(tags, f) for f in TAGGABLE_FIELDS}
+
+
+def _landing_note(
+    album_prefix: str | None,
+    file_tags: TrackTags,
+    before: dict[str, str | None],
+    after: dict[str, str | None],
+) -> str | None:
+    """The note naming the album text apply writes, when that is not the file's
+    text and the album cell does not show it."""
+    landing = album_landing(
+        album_prefix, file_tags, after["catalog_number"], after["album"]
+    )
+    if landing == file_tags.album_tag or (
+        landing == after["album"] and after["album"] != before["album"]
+    ):
+        return None
+    return f'album: written as "{landing}"'
+
+
+def _reviewed_diff(
+    track_row: sqlite3.Row, path: Path, album_prefix: str | None
+) -> TrackDiff | None:
+    """A reviewed Track asks no Source anything; its one possible change is the
+    album tag's shape, after the prefix format changed."""
+    try:
+        file_tags = read_bare(path, album_prefix, track_row["album"])
+    except TagIOError:
+        return None
+    before = _current_str_dict(file_tags)
+    landing = album_landing(
+        album_prefix, file_tags, before["catalog_number"], before["album"]
+    )
+    if landing == file_tags.album_tag:
+        return None
+    return TrackDiff(
+        track_id=track_row["id"],
+        path=path,
+        decision="accept",
+        confidence="high",
+        before=before,
+        after=dict(before),
+        notes=_landing_note(album_prefix, file_tags, before, before) or "",
+    )
 
 
 def _score_to_decision(score: float, cfg: LookupConfig) -> tuple[Decision, Confidence]:
@@ -592,20 +645,20 @@ def lookup_track(
     art_stager: ArtStager | None = None,
 ) -> TrackDiff | None:
     """Look up MB tags for one track. Returns a TrackDiff or None when skipped
-    (already reviewed, file gone, nothing to change or report).
+    (file gone, nothing to change or report).
 
     `enrichers` are extra sources (Deezer, iTunes) merged per
     `lookup_cfg.field_sources`; without them the diff is MB-only.
     """
-    if track_row["tags_reviewed_at"] is not None:
-        return None
-
     path = Path(track_row["path"])
     track_id = track_row["id"]
     if not path.exists():
         return None
+    if track_row["tags_reviewed_at"] is not None:
+        return _reviewed_diff(track_row, path, lookup_cfg.album_prefix)
 
-    before = _current_str_dict(path)
+    file_tags = read_bare(path, lookup_cfg.album_prefix, track_row["album"])
+    before = _current_str_dict(file_tags)
     pin = PinRepo(conn).get(track_id)
     pinned_id = None if pin is None else pin["release_mbid"]
     # An unpinned Reissue is never tagged from the Earliest release, so it asks
@@ -689,6 +742,11 @@ def lookup_track(
         sources,
         preserve_if_set=tuple(lookup_cfg.preserve_if_set),
     )
+    landing_note = _landing_note(
+        lookup_cfg.album_prefix, file_tags, before, merged.after
+    )
+    if landing_note is not None:
+        ctx.notes.append(landing_note)
 
     art = None if held else _propose_art(ctx, art_stager, lookup_cfg)
 
@@ -710,12 +768,13 @@ def lookup_track(
             ctx.notes.append(f"{comment.name}: {verdict.removeprefix('remove: ')}")
 
     # Art alone is a diff worth reviewing, even when every text field agrees;
-    # so are removals, and a missing official Release or a held Reissue, which
-    # the user has to pin by hand.
+    # so are removals, an album tag apply rewrites, and a missing official
+    # Release or a held Reissue, which the user has to pin by hand.
     if (
         before == merged.after
         and art is None
         and not removals
+        and landing_note is None
         and not no_release
         and not held
     ):

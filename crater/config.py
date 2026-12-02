@@ -6,6 +6,7 @@ from pathlib import Path
 from crater.tags.cleanup import DEFAULT_KEEP_SITES
 from crater.tags.enrich import ART_FIELD
 from crater.tags.errors import ConfigError
+from crater.tags.io import DEFAULT_ALBUM_PREFIX
 
 
 def _config_path() -> Path:
@@ -30,6 +31,8 @@ acoustid_medium_threshold = 0.75   # score ≥ this → confidence=medium (revie
                                    # without it, files MB text search can't
                                    # identify are skipped, not fingerprinted
                                    # ACOUSTID_KEY env var overrides this
+# album_prefix = true              # album tag starts with the catalog number
+# album_prefix_format = "{catno} {album}"
 
 # [tags.sources]                   # per-field source priority, highest first.
 # genre = ["deezer", "itunes", "musicbrainz"]
@@ -177,6 +180,33 @@ def tags_cleanup_stamps(cfg: dict[str, object]) -> tuple[str, ...]:
 def tags_art_sources(cfg: dict[str, object]) -> tuple[str, ...]:
     """Album art source order from `[tags.sources] album_art`, highest first."""
     return tags_sources(cfg).get(ART_FIELD, DEFAULT_ART_SOURCES)
+
+
+def tags_album_prefix(cfg: dict[str, object]) -> str | None:
+    """The album prefix format, or None when the prefix is switched off."""
+    tags = cfg.get("tags", {})
+    assert isinstance(tags, dict)
+    switch = tags.get("album_prefix", True)
+    if not isinstance(switch, bool):
+        raise ConfigError(f"tags.album_prefix must be true or false, got {switch!r}")
+    if not switch:
+        return None
+    fmt = tags.get("album_prefix_format", DEFAULT_ALBUM_PREFIX)
+    bad = ConfigError(
+        "tags.album_prefix_format must hold {catno} once and {album} once, "
+        f"got {fmt!r}"
+    )
+    if (
+        not isinstance(fmt, str)
+        or fmt.count("{catno}") != 1
+        or fmt.count("{album}") != 1
+    ):
+        raise bad
+    try:
+        fmt.format(catno="", album="")
+    except (KeyError, IndexError, ValueError) as e:
+        raise bad from e
+    return fmt
 
 
 def _float_from_tags(cfg: dict[str, object], key: str, default: float) -> float:
