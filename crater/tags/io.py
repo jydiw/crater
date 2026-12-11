@@ -9,6 +9,7 @@ import mutagen.flac
 import mutagen.id3
 import mutagen.mp3
 
+from crater.tags.cleanup import is_bandcamp_mark
 from crater.tags.errors import TagIOError
 from crater.tags.models import Removal, TrackTags
 
@@ -519,6 +520,11 @@ def comment_values(path: Path) -> list[Removal]:
         for text in _texts(audio, name)
         if text.strip()
     ]
+
+
+def bandcamp_purchase(path: Path) -> bool:
+    """Whether one of the file's comment values is the mark Bandcamp writes."""
+    return any(is_bandcamp_mark(c.text) for c in comment_values(path))
 
 
 def remove_tags(

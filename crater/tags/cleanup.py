@@ -65,6 +65,15 @@ def _kept(host: str, keep_sites: Iterable[str]) -> bool:
     return False
 
 
+def is_bandcamp_mark(text: str) -> bool:
+    """Whether a comment value is, whole, the mark Bandcamp writes into a
+    purchase: "Visit " and an http(s) address on bandcamp.com."""
+    if not re.fullmatch(r"Visit https?://\S+", text):
+        return False
+    hosts = _hosts(text)
+    return len(hosts) == 1 and _kept(hosts[0], ("bandcamp.com",))
+
+
 def judge_comment(
     text: str, *, keep_sites: Iterable[str], stamps: Iterable[str]
 ) -> Verdict:

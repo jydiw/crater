@@ -60,6 +60,7 @@ from crater.tags.errors import MBLookupError, TagIOError
 from crater.tags.io import (
     DEFAULT_ALBUM_PREFIX,
     album_landing,
+    bandcamp_purchase,
     comment_values,
     old_copies,
     read_bare,
@@ -318,7 +319,10 @@ def _reviewed_diff(
     """A reviewed Track asks no Source anything; its one possible change is the
     album tag's shape, after the prefix format changed."""
     try:
-        file_tags = read_bare(path, album_prefix, track_row["album"])
+        kept = bandcamp_purchase(path)
+        if kept:
+            album_prefix = None
+        file_tags = read_bare(path, album_prefix, None if kept else track_row["album"])
     except TagIOError:
         return None
     before = _current_str_dict(file_tags)
@@ -633,13 +637,17 @@ def _propose_art(
     stager: ArtStager | None,
     cfg: LookupConfig,
     release_changed: bool,
+    kept: bool,
 ) -> ArtChange | None:
     """Skip-if-present: a file that already has a picture costs no art request
     unless the user asked for a replacement, or the diff moves the file to
-    another Release, whose cover the old picture may not be."""
+    another Release, whose cover the old picture may not be. A Bandcamp
+    purchase's picture is always kept."""
     if stager is None:
         return None
     pictures = art_count(ctx.path)
+    if pictures and kept:
+        return None
     if pictures and not cfg.replace_art:
         if not release_changed:
             return None
@@ -681,7 +689,11 @@ def lookup_track(
     if track_row["tags_reviewed_at"] is not None:
         return _reviewed_diff(track_row, path, lookup_cfg.album_prefix)
 
-    file_tags = read_bare(path, lookup_cfg.album_prefix, track_row["album"])
+    # A Bandcamp purchase is tagged by the artist: its album text is never
+    # reshaped, and the database album is not used to strip it.
+    kept = bandcamp_purchase(path)
+    album_prefix = None if kept else lookup_cfg.album_prefix
+    file_tags = read_bare(path, album_prefix, None if kept else track_row["album"])
     before = _current_str_dict(file_tags)
     pin = PinRepo(conn).get(track_id)
     pinned_id = None if pin is None else pin["release_mbid"]
@@ -757,6 +769,8 @@ def lookup_track(
         )
     elif no_release:
         ctx.notes.append("release: no official release")
+    if kept:
+        ctx.notes.append("bandcamp: file's tags kept")
     sources: dict[str, MetadataSource] = (
         {}
         if held
@@ -771,18 +785,20 @@ def lookup_track(
         ctx,
         lookup_cfg.field_sources,
         sources,
-        preserve_if_set=tuple(lookup_cfg.preserve_if_set),
+        preserve_if_set=TAGGABLE_FIELDS if kept else tuple(lookup_cfg.preserve_if_set),
     )
-    landing_note = _landing_note(
-        lookup_cfg.album_prefix, file_tags, before, merged.after
-    )
+    landing_note = _landing_note(album_prefix, file_tags, before, merged.after)
     if landing_note is not None:
         ctx.notes.append(landing_note)
 
     release_changed = (
         release is not None and merged.after["release_mbid"] != before["release_mbid"]
     )
-    art = None if held else _propose_art(ctx, art_stager, lookup_cfg, release_changed)
+    art = (
+        None
+        if held
+        else _propose_art(ctx, art_stager, lookup_cfg, release_changed, kept)
+    )
 
     # Also when the supplied value equals the file's: a label held only under
     # an old name still has to move to the written one.

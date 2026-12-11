@@ -27,7 +27,12 @@ from pathlib import Path
 from crater.db.repo import TrackRepo
 from crater.tags.art import ArtStager
 from crater.tags.enrich import MbGenreFetcher
-from crater.tags.io import DEFAULT_ALBUM_PREFIX, detect_format, read_tags
+from crater.tags.io import (
+    DEFAULT_ALBUM_PREFIX,
+    bandcamp_purchase,
+    detect_format,
+    read_tags,
+)
 from crater.tags.lookup import LookupConfig, MbClient, lookup_track
 from crater.tags.merge import MetadataSource
 from crater.tags.models import (
@@ -87,7 +92,8 @@ def _register_track(
         acquired_at=acquired_at,
         fmt=detect_format(path),
     )
-    file_tags = read_tags(path, album_prefix)
+    # A Bandcamp purchase's album is its whole album text.
+    file_tags = read_tags(path, None if bandcamp_purchase(path) else album_prefix)
     repo.update_tags(track_id, {f: getattr(file_tags, f) for f in TAGGABLE_FIELDS})
     return track_id
 

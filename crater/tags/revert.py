@@ -28,6 +28,7 @@ from crater.tags.art import ArtBlob, embed_art, read_art, sniff_mime, strip_art
 from crater.tags.errors import CraterError, TagIOError
 from crater.tags.io import (
     DEFAULT_ALBUM_PREFIX,
+    bandcamp_purchase,
     read_bare,
     remove_tags,
     restore_tags,
@@ -130,7 +131,11 @@ def _revert_track(
         return
 
     try:
-        current_tags = read_bare(path, album_prefix, row["album"])
+        # A Bandcamp purchase's album text is the artist's: never reshaped.
+        kept = bandcamp_purchase(path)
+        if kept:
+            album_prefix = None
+        current_tags = read_bare(path, album_prefix, None if kept else row["album"])
     except TagIOError as exc:
         result.errors.append(f"{path}: {exc}")
         return

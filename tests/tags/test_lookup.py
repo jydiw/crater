@@ -2201,7 +2201,7 @@ class TestCommentCleanup:
     ) -> None:
         path = _commented(
             tmp_path,
-            ["www.promo.example.net", "Visit https://artist.bandcamp.com", "Dm - 7A"],
+            ["www.promo.example.net", "https://artist.bandcamp.com", "Dm - 7A"],
         )
         row = _register(db, path)
         client = StubClient(matches=[AcoustIdMatch(0.95, "rec-abc")])

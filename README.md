@@ -174,6 +174,15 @@ file holds exactly one picture. A replacement must be at least 500 pixels wide;
 a narrower one is passed over (with a note) for the next source. A held
 Reissue gets no art.
 
+**Bandcamp purchases.** A file with a comment that is exactly `Visit ` and an
+address on bandcamp.com, e.g. `Visit https://someartist.bandcamp.com`, was
+tagged by the artist, so crater keeps every tag and the picture it already has
+and only fills fields that are empty (a file with a year keeps its whole date).
+Its album tag is never reshaped around the Catalog number, by diff, apply or
+revert, and an empty album is filled bare. The notes say
+`bandcamp: file's tags kept`. A value you type into the `after` row is still
+written.
+
 The review CSV has **up to four rows per track**, told apart by `row_kind`:
 
 | `row_kind` | Holds |

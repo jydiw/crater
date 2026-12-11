@@ -17,6 +17,7 @@ from crater.tags.errors import TagIOError
 from crater.tags.io import (
     DEFAULT_ALBUM_PREFIX,
     album_landing,
+    bandcamp_purchase,
     join_album,
     read_bare,
     remove_tags,
@@ -175,8 +176,14 @@ def _apply_track(
 
     track_row = TrackRepo(conn).get_by_id(d.track_id)
     try:
+        # A Bandcamp purchase's album text is the artist's: never reshaped.
+        kept = bandcamp_purchase(d.path)
+        if kept:
+            album_prefix = None
         current_tags = read_bare(
-            d.path, album_prefix, None if track_row is None else track_row["album"]
+            d.path,
+            album_prefix,
+            None if kept or track_row is None else track_row["album"],
         )
     except TagIOError as exc:
         result.errors.append(f"{d.path}: {exc}")
