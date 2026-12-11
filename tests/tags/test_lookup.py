@@ -11,7 +11,9 @@ from typing import Any
 import mutagen.flac
 import mutagen.id3
 import mutagen.mp3
+import numpy as np
 import pytest
+import soundfile as sf
 
 from crater.db.repo import SourceCacheRepo, TrackRepo
 from crater.tags.api import generate_diff
@@ -28,7 +30,7 @@ from crater.tags.lookup import (
 from crater.tags.merge import TrackContext
 from crater.tags.models import TAGGABLE_FIELDS, ArtChange, Removal
 from tests.conftest import _write_silent_flac
-from tests.tags.conftest import _write_silent_mp3
+from tests.tags.conftest import _write_silent_mp3, set_raw_values
 from tests.tags.test_enrich import FakeFetch
 
 STAGED_PNG = b"\x89PNG\r\n\x1a\n" + b"staged" * 4
@@ -187,7 +189,7 @@ class TestSkipFingerprint:
     ) -> None:
         row = _register(db, flac_with_tags)
         TrackRepo(db).update_tags(row["id"], {"recording_mbid": "rec-abc"})
-        TrackRepo(db).set_mb_confidence(row["id"], 0.95)
+        TrackRepo(db).set_mb_confidence(row["id"], 0.95, "rec-abc")
         row = TrackRepo(db).get_by_id(row["id"])
 
         client = StubClient()
@@ -201,12 +203,27 @@ class TestSkipFingerprint:
     ) -> None:
         row = _register(db, flac_with_tags)
         TrackRepo(db).update_tags(row["id"], {"recording_mbid": "rec-abc"})
-        TrackRepo(db).set_mb_confidence(row["id"], 0.5)
+        TrackRepo(db).set_mb_confidence(row["id"], 0.5, "rec-abc")
         row = TrackRepo(db).get_by_id(row["id"])
 
         client = StubClient(matches=[AcoustIdMatch(0.95, "rec-abc")])
         lookup_track(db, client, row, lookup_cfg=_cfg())
         assert client.fingerprint_calls == 1
+
+    def test_a_score_saved_without_its_recording_id_is_not_trusted(
+        self, db: sqlite3.Connection, flac_with_tags: Path
+    ) -> None:
+        row = _register(db, flac_with_tags)
+        TrackRepo(db).update_tags(row["id"], {"recording_mbid": "rec-abc"})
+        # A row scored before the score carried its recording ID.
+        db.execute("UPDATE track SET mb_confidence = 0.95 WHERE id = ?", (row["id"],))
+        row = TrackRepo(db).get_by_id(row["id"])
+
+        client = StubClient(search_matches=[_search_match()])
+        diff = lookup_track(db, client, row, lookup_cfg=_cfg())
+
+        assert diff is not None
+        assert "identity: mb-search" in diff.notes
 
 
 # ---------------------------------------------------------------------------
@@ -315,6 +332,33 @@ class TestTextSearch:
             SourceCacheRepo(db).get("mb-search-100", "test artist|test track")
             is not None
         )
+
+    def test_a_second_diff_keeps_the_searched_recording_over_the_files_own(
+        self, db: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        path = _write_silent_flac(
+            tmp_path / "tagged.flac",
+            {
+                "artist": "Test Artist",
+                "title": "Test Track",
+                "musicbrainz_trackid": "rec-old",
+            },
+        )
+        client = StubClient(
+            search_matches=[_search_match(recording_id="rec-new")],
+            recordings={
+                "rec-new": _entry("rec-new", _REL_2003),
+                "rec-old": _entry("rec-old", _REL_2002),
+            },
+        )
+        cfg = _cfg(fingerprint_enabled=False)
+
+        [first] = generate_diff(db, [path], client=client, lookup_cfg=cfg)
+        [second] = generate_diff(db, [path], client=client, lookup_cfg=cfg)
+
+        assert first.after["recording_mbid"] == "rec-new"
+        assert second.after["recording_mbid"] == first.after["recording_mbid"]
+        assert "identity: mb-search" in second.notes
 
     def test_a_search_cached_with_ten_hits_is_fetched_again_once(
         self, db: sqlite3.Connection, flac_with_tags: Path
@@ -623,12 +667,90 @@ class TestPooledRecordings:
         assert diff.after["album"] == "Album 2003"
         assert client.recording_ids == ["rec-2003"]
 
+    @pytest.mark.parametrize(
+        ("other_length", "pooled"),
+        [(12.0, True), (10.0, True), (9.0, False)],
+        ids=["8-s-shorter", "10-s-shorter", "11-s-shorter"],
+    )
+    def test_an_entry_up_to_10_s_off_the_file_is_pooled(
+        self, db: sqlite3.Connection, tmp_path: Path, other_length: float, pooled: bool
+    ) -> None:
+        # A 20 s file, so an entry can sit well short of it.
+        path = tmp_path / "long.flac"
+        sf.write(str(path), np.zeros((20 * 44100,), dtype=np.float32), 44100)
+        audio = mutagen.flac.FLAC(path)
+        audio["artist"], audio["title"] = "Test Artist", "Test Track"
+        audio.save()
+        single = _release("rel-1999", "First Single", "1999-02-01")
+        client = StubClient(
+            search_matches=[
+                _search_match(recording_id="rec-2003", duration_s=20.0),
+                _search_match(recording_id="rec-1999", duration_s=other_length),
+            ],
+            recordings={
+                "rec-2003": _entry(
+                    "rec-2003",
+                    _release(
+                        "rel-2003",
+                        "Album 2003",
+                        "2003-05-01",
+                        primary="Album",
+                        secondary=("Compilation",),
+                    ),
+                ),
+                "rec-1999": _entry("rec-1999", single),
+            },
+        )
+
+        [diff] = generate_diff(
+            db, [path], client=client, lookup_cfg=_cfg(fingerprint_enabled=False)
+        )
+
+        assert diff.after["album"] == ("First Single" if pooled else "Album 2003")
+
+    def test_an_entry_differing_only_by_a_possessive_is_pooled(
+        self, db: sqlite3.Connection, flac_with_tags: Path
+    ) -> None:
+        single = _release("rel-1999", "First Single", "1999-02-01")
+        possessive = _entry("rec-1999", single)
+        possessive["title"] = "Test’s Track"
+        client = StubClient(
+            search_matches=[
+                _search_match(recording_id="rec-2003"),
+                _search_match(
+                    recording_id="rec-1999", title="Test’s Track", duration_s=2.0
+                ),
+            ],
+            recordings={
+                "rec-2003": _entry(
+                    "rec-2003",
+                    _release(
+                        "rel-2003",
+                        "Album 2003",
+                        "2003-05-01",
+                        primary="Album",
+                        secondary=("Compilation",),
+                    ),
+                ),
+                "rec-1999": possessive,
+            },
+        )
+
+        [diff] = generate_diff(
+            db,
+            [flac_with_tags],
+            client=client,
+            lookup_cfg=_cfg(fingerprint_enabled=False),
+        )
+
+        assert diff.after["album"] == "First Single"
+
     def test_a_stored_recording_id_is_pooled(
         self, db: sqlite3.Connection, flac_with_tags: Path
     ) -> None:
         row = _register(db, flac_with_tags)
         TrackRepo(db).update_tags(row["id"], {"recording_mbid": "rec-2003"})
-        TrackRepo(db).set_mb_confidence(row["id"], 0.95)
+        TrackRepo(db).set_mb_confidence(row["id"], 0.95, "rec-2003")
         row = TrackRepo(db).get_by_id(row["id"])
         client = StubClient(
             search_matches=[_search_match(recording_id="rec-2002", duration_s=2.0)],
@@ -683,7 +805,7 @@ class TestPooledRecordings:
     ) -> None:
         row = _register(db, flac_with_tags)
         TrackRepo(db).update_tags(row["id"], {"recording_mbid": "rec-2003"})
-        TrackRepo(db).set_mb_confidence(row["id"], 0.95)
+        TrackRepo(db).set_mb_confidence(row["id"], 0.95, "rec-2003")
         row = TrackRepo(db).get_by_id(row["id"])
         client = StubClient(recordings=_two_entries())
 
@@ -700,7 +822,7 @@ class TestPooledRecordings:
 
         row = _register(db, flac_with_tags)
         TrackRepo(db).update_tags(row["id"], {"recording_mbid": "rec-2003"})
-        TrackRepo(db).set_mb_confidence(row["id"], 0.95)
+        TrackRepo(db).set_mb_confidence(row["id"], 0.95, "rec-2003")
         row = TrackRepo(db).get_by_id(row["id"])
         client = StubClient(
             recordings=_two_entries(), search_error=MBLookupError("mb down")
@@ -851,7 +973,7 @@ class TestMbCache:
     ) -> None:
         row = _register(db, flac_with_tags)
         TrackRepo(db).update_tags(row["id"], {"recording_mbid": "rec-abc"})
-        TrackRepo(db).set_mb_confidence(row["id"], 0.95)
+        TrackRepo(db).set_mb_confidence(row["id"], 0.95, "rec-abc")
         SourceCacheRepo(db).put("mb-recording-rels", "rec-abc", _default_recording())
         row = TrackRepo(db).get_by_id(row["id"])
 
@@ -1208,7 +1330,7 @@ def _register_with_stored_identity(db: sqlite3.Connection, path: Path) -> None:
     row = TrackRepo(db).get_by_path(path.resolve())
     assert row is not None
     TrackRepo(db).update_tags(row["id"], {"recording_mbid": "rec-abc"})
-    TrackRepo(db).set_mb_confidence(row["id"], 0.95)
+    TrackRepo(db).set_mb_confidence(row["id"], 0.95, "rec-abc")
     SourceCacheRepo(db).put(
         "mb-search-100", "oceanlab|sky falls down armin van buuren remix", []
     )
@@ -1634,7 +1756,7 @@ class StubStager:
         self.staged = staged
         self.asked: list[TrackContext] = []
 
-    def stage(self, ctx: TrackContext) -> StagedArt | None:
+    def stage(self, ctx: TrackContext, *, min_width: int = 0) -> StagedArt | None:
         self.asked.append(ctx)
         if self.staged is None:
             return None
@@ -1666,10 +1788,11 @@ class TestArt:
         assert diff.art == ArtChange(stager.staged, had_art=False)
         assert [c.release_group_mbid for c in stager.asked] == ["rg-rel-early"]
 
-    def test_existing_art_is_left_alone(
+    def test_existing_art_on_the_chosen_release_is_left_alone(
         self, db: sqlite3.Connection, flac_with_tags: Path, tmp_path: Path
     ) -> None:
         embed_art(flac_with_tags, ArtBlob(EXISTING_JPEG, "image/jpeg"))
+        set_raw_values(flac_with_tags, "musicbrainz_albumid", ["rel-early"])
         row = _register(db, flac_with_tags)
         client = StubClient(matches=[AcoustIdMatch(0.95, "rec-abc")])
         stager = self._stager(tmp_path)

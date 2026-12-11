@@ -18,6 +18,9 @@ import re
 
 _PUNCT_RE = re.compile(r"[^\w\s]")
 _WS_RE = re.compile(r"\s+")
+# Kept out of normalize: "Lets"/"Let's" must stay equal, and lookup's search
+# cache key is built from normalize.
+_POSSESSIVE_RE = re.compile(r"['’]s\b", re.IGNORECASE)
 
 _SCORE_WITH_DURATION = 0.90
 _SCORE_WITHOUT_DURATION = 0.95
@@ -120,8 +123,14 @@ def strip_mix_suffix(title: str) -> str:
 
 
 def titles_match(a: str, b: str) -> bool:
-    """Equal once packaging labels are dropped. Empty is never a match."""
-    left, right = normalize(strip_mix_suffix(a)), normalize(strip_mix_suffix(b))
+    """Equal once packaging labels are dropped, as is or with possessive 's
+    dropped from both. Empty is never a match."""
+    a, b = strip_mix_suffix(a), strip_mix_suffix(b)
+    left, right = normalize(a), normalize(b)
+    if left and left == right:
+        return True
+    left = normalize(_POSSESSIVE_RE.sub("", a))
+    right = normalize(_POSSESSIVE_RE.sub("", b))
     return bool(left) and left == right
 
 

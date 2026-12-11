@@ -28,6 +28,7 @@ CREATE TABLE track (
     earliest_mbid   TEXT,
 
     mb_confidence     REAL,
+    mb_confidence_mbid TEXT,
     tags_reviewed_at  INTEGER,
 
     acquired_at     INTEGER NOT NULL,

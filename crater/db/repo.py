@@ -60,10 +60,12 @@ class TrackRepo:
     def get_orphaned(self) -> list[sqlite3.Row]:
         return [r for r in self.list_all() if not Path(r["path"]).exists()]
 
-    def set_mb_confidence(self, track_id: int, score: float | None) -> None:
+    def set_mb_confidence(
+        self, track_id: int, score: float | None, recording_mbid: str
+    ) -> None:
         self._conn.execute(
-            "UPDATE track SET mb_confidence = ? WHERE id = ?",
-            (score, track_id),
+            "UPDATE track SET mb_confidence = ?, mb_confidence_mbid = ? WHERE id = ?",
+            (score, recording_mbid, track_id),
         )
         self._conn.commit()
 

@@ -35,7 +35,14 @@ CAA_RPS = 1.0
 MB_RPS = 1.0
 
 KNOWN_SOURCES = frozenset(
-    {"musicbrainz", "deezer", "itunes", "coverartarchive", "coverartarchive-digital"}
+    {
+        "musicbrainz",
+        "deezer",
+        "itunes",
+        "coverartarchive",
+        "coverartarchive-digital",
+        "coverartarchive-release",
+    }
 )
 
 # Configurable like a tag field in `[tags.sources]`, but never written to a tag.
@@ -156,7 +163,8 @@ def _deezer_search(
     title = ctx.before.get("title")
     if not artist or not title:
         return None
-    query = urllib.parse.urlencode({"q": f'artist:"{artist}" track:"{title}"'})
+    # Plain words: Deezer's artist:"…" track:"…" form found 0 of 35 sample tracks.
+    query = urllib.parse.urlencode({"q": f"{artist} {title}"})
     payload = _cached_json(
         cache,
         fetch,

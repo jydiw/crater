@@ -28,7 +28,9 @@ class TrackContext:
     duration_s: float | None
     recording_mbid: str | None
     notes: list[str] = field(default_factory=list)
-    # For the art sources: the Release group's digital issue, and the group.
+    # For the art sources: the chosen Release when the Cover Art Archive may
+    # have its front, the Release group's digital issue, and the group.
+    release_mbid: str | None = None
     digital_mbid: str | None = None
     release_group_mbid: str | None = None
 

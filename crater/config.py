@@ -48,6 +48,7 @@ acoustid_medium_threshold = 0.75   # score ≥ this → confidence=medium (revie
 _DEFAULT_PRESERVE_IF_SET: tuple[str, ...] = ("bpm",)
 # Album art source order, highest first. Overridable as `[tags.sources] album_art`.
 DEFAULT_ART_SOURCES: tuple[str, ...] = (
+    "coverartarchive-release",
     "coverartarchive-digital",
     "deezer",
     "itunes",

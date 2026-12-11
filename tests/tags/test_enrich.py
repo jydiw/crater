@@ -33,10 +33,7 @@ from crater.tags.merge import StaticSource, TrackContext
 from crater.tags.models import TAGGABLE_FIELDS
 from crater.tags.ratelimit import RateLimiter
 
-DEEZER_SEARCH = (
-    "https://api.deezer.com/search"
-    "?q=artist%3A%22Test+Artist%22+track%3A%22Test+Track%22"
-)
+DEEZER_SEARCH = "https://api.deezer.com/search?q=Test+Artist+Test+Track"
 DEEZER_TRACK = "https://api.deezer.com/track/77"
 DEEZER_ALBUM = "https://api.deezer.com/album/99"
 ITUNES_SEARCH = (

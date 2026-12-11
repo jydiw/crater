@@ -104,7 +104,7 @@ def _other_track(
     generate_diff(db, [path])
     other_id = _track_id(db, path)
     TrackRepo(db).update_tags(other_id, {"recording_mbid": recording_id})
-    TrackRepo(db).set_mb_confidence(other_id, 0.95)
+    TrackRepo(db).set_mb_confidence(other_id, 0.95, recording_id)
     return other_id
 
 
@@ -178,6 +178,21 @@ class TestListReleases:
             (4, ALBUM_ID),
             (5, UNDATED_ID),
         ]
+
+    def test_an_entry_8_s_off_the_file_lists_its_releases(
+        self, db: sqlite3.Connection, track_id: int
+    ) -> None:
+        client = _client(
+            search_matches=[
+                _search_match(recording_id="rec-a"),
+                _search_match(recording_id="rec-b", duration_s=9.0),
+            ]
+        )
+
+        listed = list_releases(db, [track_id], client=client, lookup_cfg=CFG)
+
+        assert listed is not None
+        assert SINGLE_ID in [c.release_id for c in listed]
 
     def test_the_date_orders_the_list_before_the_id(
         self, db: sqlite3.Connection, track_id: int
@@ -356,7 +371,7 @@ class TestGroupPin:
         second = _other_track(db, tmp_path, recording_id, "Second")
         if recording_id == "rec-x":
             # An untrusted ID makes the Track searched, and the search finds nothing.
-            TrackRepo(db).set_mb_confidence(second, 0.1)
+            TrackRepo(db).set_mb_confidence(second, 0.1, recording_id)
             SourceCacheRepo(db).put("mb-search-100", "test artist|second", [])
 
         with pytest.raises(CraterError) as refused:

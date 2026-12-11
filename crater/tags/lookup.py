@@ -6,18 +6,20 @@ Flow per track:
      Reissue (`match.is_reissue` on the file's own title and album) is held:
      no identity, enricher or art request, and its row carries only the hold
      note and the comment removals of step 6.
-  2. Else if the file already has a `recording_mbid` and the stored
-     `mb_confidence` meets the skip threshold → identified, no identity search.
+  2. Else if the file already has a `recording_mbid`, the stored
+     `mb_confidence` meets the skip threshold and was earned by that same
+     recording ID → identified, no identity search.
   3. Else search MB by the file's artist/title (cache-first) and take the first
      candidate that clears the `match` guards.
   4. Else, when an AcoustID key is configured, fingerprint with fpcalc, call
      AcoustID and pick the best match. Either way the score is persisted.
   5. When identified: pull the entry and its Releases from MB (cache-first),
      then search MB (cached) on the entry's own artist/title and pool every
-     other entry with that artist/title whose length is within 3 s of the file.
-     Take the Earliest release across the pool and propose the entry carrying
-     it, via `mb_filter.payload_to_tags`; when that entry has no remixer
-     credit, the lowest-ID pooled entry with one supplies it. A failed pool
+     other entry with that artist/title whose length is within 10 s of the file
+     (identity is still matched at 3 s). Take the Earliest release across the
+     pool and propose the entry carrying it, via `mb_filter.payload_to_tags`;
+     when that entry has no remixer credit, the lowest-ID pooled entry with one
+     supplies it. A failed pool
      request skips the Track. A pinned Track takes its Pinned release in place
      of the Earliest release, and no Release when the pin is no longer listed.
      A group-pinned Track also takes its track number, disc number and album
@@ -45,7 +47,7 @@ from typing import Any, Protocol
 from urllib.parse import urlencode
 
 from crater.db.repo import PinRepo, SourceCacheRepo, TrackRepo
-from crater.tags.art import ArtStager, read_art
+from crater.tags.art import ArtStager, art_count
 from crater.tags.cleanup import DEFAULT_KEEP_SITES, judge_comment
 from crater.tags.enrich import (
     MB_RPS,
@@ -114,6 +116,11 @@ MB_RECORDING_CACHE = "mb-recording-rels"
 # length-matching hit ranked low by a differing credit; a new name makes them miss.
 MB_SEARCH_CACHE = "mb-search-100"
 MB_RELEASE_CACHE = "mb-release"
+# The same recording is often entered a few seconds apart: a different lead-out,
+# a vinyl transfer, a digital reissue.
+POOL_TOLERANCE_S = 10.0
+# A cover under 500 pixels wide is worse than keeping the picture the file has.
+REPLACE_ART_MIN_WIDTH = 500
 
 
 @dataclass
@@ -399,7 +406,9 @@ def _search_identity(
             duration_close(duration_s, match.duration_s),
         )
         if ok:
-            TrackRepo(conn).set_mb_confidence(track_row["id"], match.score)
+            TrackRepo(conn).set_mb_confidence(
+                track_row["id"], match.score, match.recording_id
+            )
             return _Identity(match.recording_id, match.score, "mb-search")
     return None
 
@@ -424,7 +433,7 @@ def _fingerprint_identity(
         return None
     best = max(matches, key=lambda m: m.score)
     assert best.recording_id is not None
-    TrackRepo(conn).set_mb_confidence(track_row["id"], best.score)
+    TrackRepo(conn).set_mb_confidence(track_row["id"], best.score, best.recording_id)
     return _Identity(best.recording_id, best.score, "acoustid")
 
 
@@ -444,6 +453,7 @@ def _resolve_identity(
         existing_mbid
         and existing_score is not None
         and existing_score >= cfg.acoustid_skip
+        and track_row["mb_confidence_mbid"] == existing_mbid
     ):
         return _Identity(existing_mbid, float(existing_score), "stored")
 
@@ -524,8 +534,9 @@ def _pooled_entries(
     matched: dict[str, Any],
     duration_s: float | None,
 ) -> list[tuple[str, dict[str, Any]]]:
-    """Every MB entry that is the matched Recording by name and length
-    (ADR 0001), matched first. Raises MBLookupError."""
+    """Every MB entry that is the matched Recording by name and by a length
+    within 10 s of the file (ADR 0001), matched first. Identity itself is still
+    matched at 3 s. Raises MBLookupError."""
     pool = [(matched_mbid, matched)]
     artist = artist_credit_join(matched.get("artist-credit") or [])
     title = matched.get("title") or ""
@@ -536,7 +547,8 @@ def _pooled_entries(
             hit.recording_id != matched_mbid
             and artists_match(hit.artist or "", artist)
             and titles_match_without_featuring(hit.title or "", title)
-            and duration_close(duration_s, hit.duration_s) is True
+            and duration_close(duration_s, hit.duration_s, tolerance_s=POOL_TOLERANCE_S)
+            is True
         ):
             payload = _cached_recording(conn, client, hit.recording_id)
             pool.append((hit.recording_id, payload))
@@ -620,18 +632,30 @@ def _propose_art(
     ctx: TrackContext,
     stager: ArtStager | None,
     cfg: LookupConfig,
+    release_changed: bool,
 ) -> ArtChange | None:
     """Skip-if-present: a file that already has a picture costs no art request
-    unless the user asked for a replacement."""
+    unless the user asked for a replacement, or the diff moves the file to
+    another Release, whose cover the old picture may not be."""
     if stager is None:
         return None
-    had_art = read_art(ctx.path) is not None
-    if had_art and not cfg.replace_art:
-        return None
-    staged = stager.stage(ctx)
+    pictures = art_count(ctx.path)
+    if pictures and not cfg.replace_art:
+        if not release_changed:
+            return None
+        if pictures > 1:
+            # shortcut: apply replaces every picture but revert restores only one,
+            # so a file with several keeps them; upgrade when the stash and
+            # revert carry every picture
+            ctx.notes.append(f"art: kept, file holds {pictures} pictures")
+            return None
+    if pictures:
+        staged = stager.stage(ctx, min_width=REPLACE_ART_MIN_WIDTH)
+    else:
+        staged = stager.stage(ctx)
     if staged is None:
         return None
-    return ArtChange(staged.path, had_art=had_art, source=staged.source)
+    return ArtChange(staged.path, had_art=pictures > 0, source=staged.source)
 
 
 def lookup_track(
@@ -708,6 +732,13 @@ def lookup_track(
         before=before,
         duration_s=duration_s,
         recording_mbid=recording_mbid,
+        # Only an explicit False rules the front out, as for the digital issue.
+        release_mbid=(
+            release["id"]
+            if release
+            and (release.get("cover-art-archive") or {}).get("front") is not False
+            else None
+        ),
         digital_mbid=digital.get("id") if digital else None,
         release_group_mbid=(
             (release.get("release-group") or {}).get("id") if release else None
@@ -748,7 +779,10 @@ def lookup_track(
     if landing_note is not None:
         ctx.notes.append(landing_note)
 
-    art = None if held else _propose_art(ctx, art_stager, lookup_cfg)
+    release_changed = (
+        release is not None and merged.after["release_mbid"] != before["release_mbid"]
+    )
+    art = None if held else _propose_art(ctx, art_stager, lookup_cfg, release_changed)
 
     # Also when the supplied value equals the file's: a label held only under
     # an old name still has to move to the written one.

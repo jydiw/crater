@@ -1,19 +1,23 @@
 """Album art: fetch from an ordered list of sources, embed, strip, read back.
 
 Sources are tried in configured order — by default the Cover Art Archive's
-image for a digital issue in the chosen Release's release group, a clean master
-rather than a photo of a sleeve; then Deezer and iTunes, which carry the promo
-and DJ-pack singles MB has no release for; then the Cover Art Archive's image
-for the release group as a whole — and the first one that hands back sniffable
-bytes wins. Art is staged to a file at diff time so the user can look at the
-image before approving the CSV; apply embeds the staged bytes, revert either
+image for the chosen Release itself, so the cover matches the album and label
+the diff writes; then its image for a digital issue in the chosen Release's
+release group, a clean master rather than a photo of a sleeve; then Deezer and
+iTunes, which carry the promo and DJ-pack singles MB has no release for; then
+the Cover Art Archive's image for the release group as a whole — and the first
+one that hands back sniffable bytes wins. Art is staged to a file at diff time
+so the user can look at the image before approving the CSV; apply embeds the
+staged bytes, revert either
 strips the picture or re-embeds the bytes it stashed. Nothing here decodes an
-image — the magic bytes decide the format, because an embedded picture's
-declared mime routinely lies.
+image's pixels — the magic bytes decide the format, because an embedded
+picture's declared mime routinely lies, and the width is read from a header
+field.
 """
 
 from __future__ import annotations
 
+import struct
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -41,11 +45,13 @@ CAA_RELEASE = "https://coverartarchive.org/release"
 CAA_RELEASE_GROUP = "https://coverartarchive.org/release-group"
 CAA_SOURCE = "coverartarchive"
 CAA_DIGITAL_SOURCE = "coverartarchive-digital"
+CAA_RELEASE_SOURCE = "coverartarchive-release"
 
 # Rate bucket and rps per art source. CAA's bucket name predates the source name.
 _ART_LIMITS: dict[str, tuple[str, float]] = {
     CAA_SOURCE: ("caa", CAA_RPS),
     CAA_DIGITAL_SOURCE: ("caa", CAA_RPS),
+    CAA_RELEASE_SOURCE: ("caa", CAA_RPS),
     "deezer": ("deezer", DEEZER_RPS),
     "itunes": ("itunes", ITUNES_RPS),
 }
@@ -62,6 +68,25 @@ def sniff_mime(data: bytes) -> str | None:
         return "image/jpeg"
     if data.startswith(_PNG_MAGIC):
         return "image/png"
+    return None
+
+
+def image_width(data: bytes) -> int | None:
+    """Pixel width from the image header; None when it cannot be read."""
+    if data.startswith(_PNG_MAGIC):
+        if data[12:16] != b"IHDR" or len(data) < 20:
+            return None
+        return struct.unpack(">I", data[16:20])[0]
+    if not data.startswith(_JPEG_MAGIC):
+        return None
+    pos = 2
+    while pos + 4 <= len(data) and data[pos] == 0xFF:
+        marker = data[pos + 1]
+        if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
+            if pos + 9 > len(data):
+                return None
+            return struct.unpack(">H", data[pos + 7 : pos + 9])[0]
+        pos += 2 + struct.unpack(">H", data[pos + 2 : pos + 4])[0]
     return None
 
 
@@ -95,6 +120,14 @@ def read_art(path: Path) -> ArtBlob | None:
     if detect_format(path) != "flac":
         return _read_id3_art(path)
     return _read_flac_art(path)
+
+
+def art_count(path: Path) -> int:
+    """How many pictures the file holds."""
+    if detect_format(path) == "flac":
+        return len(_open_flac(path).pictures)
+    tags = _open_id3(path).tags
+    return 0 if tags is None else len(tags.getall("APIC"))
 
 
 def _blob(data: bytes, declared: str) -> ArtBlob:
@@ -204,7 +237,21 @@ class CaaArtSource:
         return ArtCandidate(
             self.name,
             ctx.release_group_mbid,
-            f"{CAA_RELEASE_GROUP}/{ctx.release_group_mbid}/front-500",
+            f"{CAA_RELEASE_GROUP}/{ctx.release_group_mbid}/front-1200",
+        )
+
+
+@dataclass
+class CaaReleaseArtSource:
+    """The Cover Art Archive front cover of the chosen Release itself."""
+
+    name: str = CAA_RELEASE_SOURCE
+
+    def find(self, ctx: TrackContext) -> ArtCandidate | None:
+        if not ctx.release_mbid:
+            return None
+        return ArtCandidate(
+            self.name, ctx.release_mbid, f"{CAA_RELEASE}/{ctx.release_mbid}/front-1200"
         )
 
 
@@ -218,7 +265,7 @@ class CaaDigitalArtSource:
         if not ctx.digital_mbid:
             return None
         return ArtCandidate(
-            self.name, ctx.digital_mbid, f"{CAA_RELEASE}/{ctx.digital_mbid}/front-500"
+            self.name, ctx.digital_mbid, f"{CAA_RELEASE}/{ctx.digital_mbid}/front-1200"
         )
 
 
@@ -244,27 +291,34 @@ class ArtStager:
     sources: list[ArtSource] = field(default_factory=list)
     fetch: Callable[..., bytes | None] = fetch_bytes
 
-    def stage(self, ctx: TrackContext) -> StagedArt | None:
+    def stage(self, ctx: TrackContext, *, min_width: int = 0) -> StagedArt | None:
         for source in self.sources:
             candidate = source.find(ctx)
             if candidate is None:
                 continue
 
             staged = self._on_disk(candidate.key)
-            if staged is not None:
-                return StagedArt(staged, candidate.source)
+            if staged is None:
+                data = self._get(candidate)
+                if data is None:
+                    continue
+                mime = sniff_mime(data)
+                if mime is None:  # a 404 page or a redirect, not an image
+                    continue
 
-            data = self._get(candidate)
-            if data is None:
-                continue
-            mime = sniff_mime(data)
-            if mime is None:  # a 404 page or a redirect, not an image
-                continue
+                self.art_dir.mkdir(parents=True, exist_ok=True)
+                staged = self.art_dir / f"{candidate.key}{_EXT[mime]}"
+                staged.write_bytes(data)
 
-            self.art_dir.mkdir(parents=True, exist_ok=True)
-            out = self.art_dir / f"{candidate.key}{_EXT[mime]}"
-            out.write_bytes(data)
-            return StagedArt(out, candidate.source)
+            if min_width:
+                width = image_width(staged.read_bytes())
+                if width is not None and width < min_width:
+                    ctx.notes.append(
+                        f"art: {candidate.source} cover is {width} wide,"
+                        f" under {min_width}"
+                    )
+                    continue
+            return StagedArt(staged, candidate.source)
         return None
 
     def _on_disk(self, key: str) -> Path | None:
@@ -277,10 +331,14 @@ class ArtStager:
     def _get(self, candidate: ArtCandidate) -> bytes | None:
         bucket, rps = _ART_LIMITS.get(candidate.source, (candidate.source, 1.0))
         data = self.fetch(candidate.url, limiter=self.limiter, bucket=bucket, rps=rps)
-        if data is None and candidate.source in (CAA_SOURCE, CAA_DIGITAL_SOURCE):
-            # Not every release has the 500px thumbnail; the full front does.
+        if data is None and candidate.source in (
+            CAA_SOURCE,
+            CAA_DIGITAL_SOURCE,
+            CAA_RELEASE_SOURCE,
+        ):
+            # Not every release has the 1200px thumbnail; the full front does.
             data = self.fetch(
-                candidate.url.replace("front-500", "front"),
+                candidate.url.replace("front-1200", "front"),
                 limiter=self.limiter,
                 bucket=bucket,
                 rps=rps,

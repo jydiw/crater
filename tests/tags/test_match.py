@@ -140,6 +140,32 @@ class TestTitlesMatch:
     def test_titles_match(self, a: str, b: str, expected: bool) -> None:
         assert titles_match(a, b) is expected
 
+    @pytest.mark.parametrize(
+        "a,b",
+        [
+            ("Carol’s Song", "Carol Song"),
+            ("Carol's Song", "Carol Song"),
+            ("Song (Bob & Carol’s unplugged mix)", "Song (Bob & Carol unplugged mix)"),
+            ("Song (Bob & Carol's unplugged mix)", "Song (Bob & Carol unplugged mix)"),
+            ("Carol’s Song", "Carol's Song"),
+            ("Lets Go", "Let's Go"),
+        ],
+    )
+    def test_a_possessive_alone_does_not_split_titles(self, a: str, b: str) -> None:
+        assert titles_match(a, b) is True
+        assert titles_match(b, a) is True
+
+    @pytest.mark.parametrize(
+        "a,b",
+        [("Carols Song", "Carol Song"), ("Carol’s Song", "Carl Song")],
+    )
+    def test_a_plural_or_another_name_still_differs(self, a: str, b: str) -> None:
+        assert titles_match(a, b) is False
+        assert titles_match(b, a) is False
+
+    def test_normalize_keeps_the_possessive_s(self) -> None:
+        assert normalize("Carol’s") == "carols"
+
 
 class TestArtistOverlaps:
     @pytest.mark.parametrize(
@@ -249,6 +275,11 @@ class TestTitlesMatchWithoutFeaturing:
                 "Sky Falls Down (feat. Justine Suissa) (Armin van Buuren Remix)",
                 "Sky Falls Down (Armin van Buuren extended mix)",
                 False,
+            ),
+            (
+                "Song (Bob & Carol’s unplugged mix) [feat. Dee]",
+                "Song (Bob & Carol unplugged mix)",
+                True,
             ),
         ],
     )

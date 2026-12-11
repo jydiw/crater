@@ -286,11 +286,24 @@ class TestCliDiffSources:
     @pytest.mark.parametrize(
         "config_text,names",
         [
-            ("", ("coverartarchive-digital", "deezer", "itunes", "coverartarchive")),
+            (
+                "",
+                (
+                    "coverartarchive-release",
+                    "coverartarchive-digital",
+                    "deezer",
+                    "itunes",
+                    "coverartarchive",
+                ),
+            ),
             (
                 '[tags.sources]\nalbum_art = ["coverartarchive", '
-                '"coverartarchive-digital"]\n',
-                ("coverartarchive", "coverartarchive-digital"),
+                '"coverartarchive-digital", "coverartarchive-release"]\n',
+                (
+                    "coverartarchive",
+                    "coverartarchive-digital",
+                    "coverartarchive-release",
+                ),
             ),
         ],
     )
@@ -321,18 +334,20 @@ class TestCliDiffSources:
         [stager] = seen
         assert tuple(s.name for s in stager.sources) == names
 
-    def test_the_digital_step_is_not_warned_about_but_an_unknown_name_is(
+    def test_the_caa_steps_are_not_warned_about_but_an_unknown_name_is(
         self, cli: Callable[..., Result], tmp_path: Path, track_id: int
     ) -> None:
         config = tmp_path / "xdg" / "crater" / "config.toml"
         config.parent.mkdir(parents=True, exist_ok=True)
         config.write_text(
-            '[tags.sources]\nalbum_art = ["coverartarchive-digital", "pinterest"]\n'
+            '[tags.sources]\nalbum_art = ["coverartarchive-release", '
+            '"coverartarchive-digital", "pinterest"]\n'
         )
 
         result = cli("tags", "diff", "--track", str(track_id))
 
         assert result.exit_code == 0
+        assert "coverartarchive-release" not in result.output
         assert "coverartarchive-digital" not in result.output
         assert "warning: unknown tag source 'pinterest' (skipped)" in result.output
 
