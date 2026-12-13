@@ -2,7 +2,9 @@
 
 A search score alone is not evidence: MB scores how well the *query* matched,
 not whether this is the same recording. Duration is the cheap independent
-check, so a close duration lets a good score through and a far one vetoes it.
+check, so a far duration vetoes a hit. A close one needs the artist to match,
+ignoring featuring credits; then a good score or a matching title is enough.
+The score may stand in for a differing title, never for a differing artist.
 When duration is unknown on either side, the artist and title strings have to
 agree exactly (normalized) on top of a near-perfect score.
 
@@ -48,6 +50,18 @@ _TRAILING_GROUP_RE = re.compile(r"[(\[]([^()\[\]]*)[)\]]\s*$")
 # Whole words only, so "feature", "defeat", "soft" and "lift" are left alone.
 _FEATURING = r"\b(?:feat|featuring|ft)\b"
 _ARTIST_FEATURING_RE = re.compile(rf"\s*{_FEATURING}.*", re.IGNORECASE)
+# Acts in a credit are separated by punctuation or by a joining word standing
+# between two names: "A vs. B" credits A and B. The word needs a word on each
+# side with only spaces between, so "DJ X" and "X & Y" keep their X.
+_ACT_SEPARATOR_RE = re.compile(
+    r"[,&+/;]"
+    r"|(?<=\w)\s+(?:and|vs|versus|pres|presents|x|with|meets)\.?(?=\s+\w)",
+    re.IGNORECASE,
+)
+# One side of a credit often drops a leading "DJ" or "The".
+# shortcut: an act "DJ X" also matches a different act "X" (chosen 2026-12-13
+# to keep "DJ X" matching its own entry "X"), list exceptions if one turns up.
+_ACT_PREFIX_RE = re.compile(r"^(?:dj|the) (?=\S)")
 # Any other bracketed part is matched as `keep` so a featuring word inside it,
 # such as "(X Remix feat. Y)", is not taken for an unbracketed phrase.
 _TITLE_FEATURING_RE = re.compile(
@@ -102,16 +116,19 @@ def text_match_ok(
     score: float,
     artist_eq: bool,
     title_eq: bool,
-    names_match: bool,
+    artists_ok: bool,
+    titles_ok: bool,
     dur: bool | None,
 ) -> bool:
-    """`names_match` is the looser featuring-blind comparison: with the length
-    agreeing, it stands in for a score that a differing credit drags down."""
+    """`artists_ok` and `titles_ok` are the looser featuring-blind comparisons.
+    With the length agreeing, the artist must match; a matching title then
+    stands in for a score that a differing credit drags down. The score may
+    stand in for a differing title, never for a differing artist."""
     if dur is False:
         return False
     if dur is None:
         return score >= _SCORE_WITHOUT_DURATION and artist_eq and title_eq
-    return score >= _SCORE_WITH_DURATION or names_match
+    return artists_ok and (score >= _SCORE_WITH_DURATION or titles_ok)
 
 
 def strip_mix_suffix(title: str) -> str:
@@ -153,16 +170,20 @@ def drop_featuring_from_title(title: str) -> str:
     return _WS_RE.sub(" ", dropped).strip()
 
 
+def _acts(artist: str) -> frozenset[str]:
+    """The acts a credit names, guests and a leading "DJ" or "The" dropped."""
+    parts = _ACT_SEPARATOR_RE.split(drop_featuring_from_artist(artist))
+    acts = filter(None, map(normalize, parts))
+    return frozenset(_ACT_PREFIX_RE.sub("", act) for act in acts)
+
+
 def artists_match(a: str, b: str) -> bool:
-    """Same credit for identity, once guests are dropped from both sides: one
-    contains the other as a run of whole words. Empty is never a match."""
-    left = normalize(drop_featuring_from_artist(a))
-    right = normalize(drop_featuring_from_artist(b))
-    if not left or not right:
-        return False
-    # normalize leaves single spaces and no punctuation, so padding with spaces
-    # makes substring containment line up on word boundaries.
-    return f" {left} " in f" {right} " or f" {right} " in f" {left} "
+    """Same credit for identity: every act of one side is an act of the other,
+    in any order, guests dropped. An act is compared whole, so "DJ X" is not
+    "DJ"; a leading "DJ" or "The" is optional, so "DJ X" is "X". Empty is never
+    a match."""
+    left, right = _acts(a), _acts(b)
+    return bool(left and right) and (left <= right or right <= left)
 
 
 def titles_match_without_featuring(a: str, b: str) -> bool:

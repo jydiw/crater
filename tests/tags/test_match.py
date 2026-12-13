@@ -62,21 +62,26 @@ class TestDurationClose:
 
 class TestTextMatchOk:
     @pytest.mark.parametrize(
-        "score,artist_eq,title_eq,names_match,dur,expected",
+        "score,artist_eq,title_eq,artists_ok,titles_ok,dur,expected",
         [
-            # duration corroborates: a good score or matching names decide
-            (0.95, True, True, True, True, True),
-            (0.90, False, False, False, True, True),
-            (0.89, True, True, False, True, False),
-            (0.28, False, False, True, True, True),
-            (0.28, False, False, False, True, False),
+            # duration corroborates: the artist must match, then a good score
+            # or a matching title decides
+            (0.95, True, True, True, True, True, True),
+            (0.90, False, False, True, False, True, True),
+            (0.89, True, True, False, False, True, False),
+            (0.89, False, False, True, False, True, False),
+            (0.28, False, False, True, True, True, True),
+            (0.28, False, False, False, False, True, False),
+            # a score never stands in for a differing artist
+            (1.0, False, False, False, True, True, False),
+            (1.0, False, False, False, False, True, False),
             # duration unknown: needs a near-perfect score and exact strings
-            (0.95, True, True, False, None, True),
-            (0.94, True, True, True, None, False),
-            (0.95, False, True, True, None, False),
-            (0.95, True, False, True, None, False),
+            (0.95, True, True, False, False, None, True),
+            (0.94, True, True, True, True, None, False),
+            (0.95, False, True, True, True, None, False),
+            (0.95, True, False, True, True, None, False),
             # duration disagrees: nothing else matters
-            (1.0, True, True, True, False, False),
+            (1.0, True, True, True, True, False, False),
         ],
     )
     def test_text_match_ok(
@@ -84,11 +89,15 @@ class TestTextMatchOk:
         score: float,
         artist_eq: bool,
         title_eq: bool,
-        names_match: bool,
+        artists_ok: bool,
+        titles_ok: bool,
         dur: bool | None,
         expected: bool,
     ) -> None:
-        assert text_match_ok(score, artist_eq, title_eq, names_match, dur) is expected
+        assert (
+            text_match_ok(score, artist_eq, title_eq, artists_ok, titles_ok, dur)
+            is expected
+        )
 
 
 class TestStripMixSuffix:
@@ -256,6 +265,41 @@ class TestArtistsMatch:
             ("Air feat. Someone", "Fairmont", False),
             ("Air feat. Someone", "Air", True),
             ("", "OceanLab", False),
+            # joining words between acts separate them, like punctuation
+            (
+                "Halden Row, Brannick, Ostrava",
+                "Halden Row vs. Brannick & Ostrava",
+                True,
+            ),
+            ("Halden Row pres. Brannick", "Halden Row presents Brannick", True),
+            ("Halden Row and Brannick", "Halden Row & Brannick", True),
+            ("Halden Row versus Brannick", "Halden Row, Brannick", True),
+            ("Halden Row x Brannick", "Halden Row & Brannick", True),
+            ("Halden Row with Brannick", "Halden Row, Brannick", True),
+            ("Halden Row meets Brannick", "Halden Row & Brannick", True),
+            # at the start or end of a credit, or beside a separator, the word
+            # is part of a name
+            ("Halden X", "Halden Brannick", False),
+            ("And Halden", "Halden Row", False),
+            ("Halden X & Brannick", "Halden X", True),
+            ("Sure", "Pressure", False),
+            ("vs.", "Halden Row vs. Brannick", False),
+            # acts are compared whole, in any order
+            ("Brannick & Halden Row", "Halden Row & Brannick", True),
+            ("Halden Row & Ostrava", "Halden Row, Brannick & Ostrava", True),
+            ("Halden Row / Brannick", "Brannick + Halden Row", True),
+            ("Halden Row", "Halden Row, Brannick & Ostrava", True),
+            ("DJ Halden", "DJ", False),
+            ("Halden", "Halden Row", False),
+            ("Halden Row & Zell", "Halden Row & Brannick", False),
+            # a leading "DJ" or "The" on an act is optional
+            ("DJ Halden", "Halden", True),
+            ("The Halden Row", "Halden Row", True),
+            ("DJ Halden featuring Brannick", "Halden feat. Brannick", True),
+            ("Halden Row & DJ Brannick", "Brannick & Halden Row", True),
+            ("DJ Halden", "DJ Brannick", False),
+            ("Halden DJ", "Halden", False),
+            ("The", "The Halden Row", False),
         ],
     )
     def test_artists_match(self, a: str, b: str, expected: bool) -> None:

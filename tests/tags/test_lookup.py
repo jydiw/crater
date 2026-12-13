@@ -391,6 +391,124 @@ class TestTextSearch:
         assert client.fingerprint_calls == 0
 
 
+def _signal_file(tmp_path: Path, artist: str = "Halden Row") -> Path:
+    return _write_silent_flac(
+        tmp_path / "signal.flac",
+        {"artist": artist, "title": "The Signal (Original Mix)"},
+    )
+
+
+class TestSearchHitArtist:
+    def test_a_near_same_title_by_another_artist_is_refused(
+        self, db: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        row = _register(db, _signal_file(tmp_path))
+        client = StubClient(
+            search_matches=[
+                _search_match(artist="Brannick", title="Signal (original mix)")
+            ]
+        )
+
+        diff = lookup_track(db, client, row, lookup_cfg=_cfg(fingerprint_enabled=False))
+
+        assert diff is None
+        assert client.recording_ids == []
+
+    def test_a_hit_by_a_longer_act_name_is_refused(
+        self, db: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        row = _register(db, _signal_file(tmp_path))
+        client = StubClient(
+            search_matches=[
+                _search_match(
+                    artist="Halden Row Collective", title="The Signal (Original Mix)"
+                )
+            ]
+        )
+
+        diff = lookup_track(db, client, row, lookup_cfg=_cfg(fingerprint_enabled=False))
+
+        assert diff is None
+        assert client.recording_ids == []
+
+    def test_a_later_hit_by_the_files_artist_is_taken(
+        self, db: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        row = _register(db, _signal_file(tmp_path))
+        client = StubClient(
+            search_matches=[
+                _search_match(
+                    artist="Brannick",
+                    title="Signal (original mix)",
+                    recording_id="rec-other-artist",
+                ),
+                _search_match(
+                    score=0.60,
+                    artist="Halden Row",
+                    title="The Signal",
+                    recording_id="rec-right",
+                ),
+            ]
+        )
+
+        diff = lookup_track(db, client, row, lookup_cfg=_cfg(fingerprint_enabled=False))
+
+        assert diff is not None
+        assert client.recording_ids == ["rec-right"]
+        assert "identity: mb-search" in diff.notes
+
+    def test_a_refused_hit_falls_through_to_the_fingerprint(
+        self, db: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        row = _register(db, _signal_file(tmp_path))
+        client = StubClient(
+            matches=[AcoustIdMatch(0.95, "rec-abc")],
+            search_matches=[
+                _search_match(artist="Brannick", title="Signal (original mix)")
+            ],
+        )
+
+        diff = lookup_track(db, client, row, lookup_cfg=_cfg())
+
+        assert diff is not None
+        assert client.fingerprint_calls == 1
+        assert "identity: acoustid" in diff.notes
+
+    def test_a_good_score_still_stands_in_for_a_differing_title(
+        self, db: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        row = _register(db, _signal_file(tmp_path))
+        client = StubClient(
+            search_matches=[
+                _search_match(score=0.90, artist="Halden Row", title="Signal Path")
+            ]
+        )
+
+        diff = lookup_track(db, client, row, lookup_cfg=_cfg(fingerprint_enabled=False))
+
+        assert diff is not None
+        assert "identity: mb-search" in diff.notes
+
+    def test_a_versus_credit_matches_the_same_acts_listed(
+        self, db: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        row = _register(db, _signal_file(tmp_path, "Halden Row, Brannick, Ostrava"))
+        client = StubClient(
+            search_matches=[
+                _search_match(
+                    score=0.95,
+                    artist="Halden Row vs. Brannick & Ostrava",
+                    title="Signal Path",
+                )
+            ]
+        )
+
+        diff = lookup_track(db, client, row, lookup_cfg=_cfg(fingerprint_enabled=False))
+
+        assert diff is not None
+        assert "identity: mb-search" in diff.notes
+
+
 # ---------------------------------------------------------------------------
 # Artist-credit variants, measured on live MusicBrainz
 # ---------------------------------------------------------------------------

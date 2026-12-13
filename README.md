@@ -132,9 +132,17 @@ Progress prints one line per track:
 ```
 
 **Identity.** A MusicBrainz search hit is taken when its length is within 3 s
-of the file's and its score is ≥ 0.90 or its artist and title match the file's
-(ignoring "feat." credits). A hit with no length needs a score ≥ 0.95 and an
-exact artist and title. A hit whose length is more than 3 s off is never taken.
+of the file's, its artist matches the file's, and either its score is ≥ 0.90 or
+its title matches too. An artist credit is split into acts at `,` `&` `+` `/`
+`;` and at a joining word standing between two names: `and`, `vs`, `versus`,
+`pres`, `presents`, `x`, `with` or `meets`. "feat." credits are dropped. Two
+credits match when every act of one is an act of the other, in any order. An
+act is compared whole, so `DJ Halden` does not match `DJ`. A leading `DJ` or
+`The` on an act is optional, so `DJ Halden` matches `Halden`. Known limit: two
+different acts named `DJ Halden` and `Halden` match as well. At the start or
+end of a credit, or beside one of those marks, a joining word is part of a
+name. A hit with no length needs a score ≥ 0.95 and an exact artist and title.
+A hit whose length is more than 3 s off is never taken.
 
 **Which Release supplies the tags.** Once the Recording is identified, crater
 pools every MusicBrainz entry with the same artist and title whose length is

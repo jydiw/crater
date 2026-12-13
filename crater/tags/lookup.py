@@ -405,8 +405,8 @@ def _search_identity(
             match.score,
             normalize(match.artist or "") == normalize(artist),
             normalize(match.title or "") == normalize(title),
-            artists_match(match.artist or "", artist)
-            and titles_match_without_featuring(match.title or "", title),
+            artists_match(match.artist or "", artist),
+            titles_match_without_featuring(match.title or "", title),
             duration_close(duration_s, match.duration_s),
         )
         if ok:
