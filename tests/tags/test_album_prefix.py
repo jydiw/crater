@@ -552,8 +552,11 @@ class TestApply:
             db, path, track_id, tmp_path, album="Test Album", catalog_number="NR-1"
         )
 
+        # The album_tag row keeps the text for revert, which would otherwise
+        # reshape it with the old Catalog number.
         assert sorted(c[0] for c in _changes(db, result.batch_id)) == [
             "album",
+            "album_tag",
             "catalog_number",
         ]
         assert raw_values(path, _album_name(path)) == ["NR-1 Test Album"]

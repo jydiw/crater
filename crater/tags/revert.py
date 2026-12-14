@@ -19,19 +19,32 @@ fails they are still logged, so the file never holds an unlogged change.
 The revert is itself a batch, with `reverts` pointing at the batch undone.
 """
 
+import json
 import sqlite3
 from hashlib import sha256
 from pathlib import Path
 
 from crater.db.repo import BatchRepo, ChangeRepo, TrackRepo
-from crater.tags.art import ArtBlob, embed_art, read_art, sniff_mime, strip_art
+from crater.tags.art import (
+    STASH_SUFFIX,
+    ArtBlob,
+    embed_art,
+    read_art,
+    sniff_mime,
+    stash_art,
+    strip_art,
+    unstash_art,
+)
 from crater.tags.errors import CraterError, TagIOError
 from crater.tags.io import (
     DEFAULT_ALBUM_PREFIX,
+    TEXTS_PREFIX,
     bandcamp_purchase,
+    put_texts,
     read_bare,
     remove_tags,
     restore_tags,
+    tag_texts,
     write_tags,
 )
 from crater.tags.models import REMOVED_PREFIX, Removal, RevertResult
@@ -74,13 +87,16 @@ def revert_batch(
 
 def _art_intact(path: Path, embedded: str | None) -> bool:
     """True when the file still carries what the batch left there: the exact
-    bytes of the image at `embedded`, or no picture at all when it stripped one."""
+    bytes of the image at `embedded`, the exact pictures of the stash at
+    `embedded`, or no picture at all when it stripped one."""
     current = read_art(path)
     if not embedded:
         return current is None
     image = Path(embedded)
     if current is None or not image.is_file():
         return False
+    if image.suffix == STASH_SUFFIX:
+        return stash_art(path) == image.read_bytes()
     return sha256(current.data).digest() == sha256(image.read_bytes()).digest()
 
 
@@ -93,7 +109,10 @@ def _art_skip_reason(path: Path, change: sqlite3.Row, *, force: bool) -> str | N
         return None  # the file had no art before the apply: strip it back off
     if not Path(stash).is_file():
         return "album_art (stash file missing)"
-    if sniff_mime(Path(stash).read_bytes()) is None:
+    if (
+        Path(stash).suffix != STASH_SUFFIX
+        and sniff_mime(Path(stash).read_bytes()) is None
+    ):
         return "album_art (unknown image format)"
     return None
 
@@ -104,6 +123,9 @@ def _restore_art(path: Path, change: sqlite3.Row) -> None:
         strip_art(path)
         return
     data = Path(stash).read_bytes()
+    if Path(stash).suffix == STASH_SUFFIX:
+        unstash_art(path, data)
+        return
     mime = sniff_mime(data)
     assert mime is not None  # checked by _art_skip_reason
     embed_art(path, ArtBlob(data, mime))
@@ -136,11 +158,15 @@ def _revert_track(
         if kept:
             album_prefix = None
         current_tags = read_bare(path, album_prefix, None if kept else row["album"])
+        texts_now = tag_texts(path)
     except TagIOError as exc:
         result.errors.append(f"{path}: {exc}")
         return
 
     updates: dict[str, str | None] = {}
+    # Exact texts to put back after the field write, per tag table key.
+    texts: dict[str, list[str]] = {}
+    texts_rows: list[tuple[str, str | None, str | None]] = []
     art_changes: list[sqlite3.Row] = []
     restores: list[Removal] = []
     reremovals: list[Removal] = []
@@ -163,9 +189,20 @@ def _revert_track(
                 result.skipped_drift.append((track_id, reason))
                 continue
             art_changes.append(change)
+        elif field_name.startswith(TEXTS_PREFIX):
+            key = field_name.removeprefix(TEXTS_PREFIX)
+            if texts_now[key] != json.loads(change["new_value"]) and not force:
+                result.skipped_drift.append((track_id, field_name))
+                continue
+            texts[key] = json.loads(change["old_value"])
+            texts_rows.append((field_name, change["new_value"], change["old_value"]))
+            continue
         elif current_str(current_tags, field_name) != change["new_value"] and not force:
             result.skipped_drift.append((track_id, field_name))
             continue
+        elif field_name == "album_tag":
+            old = change["old_value"]
+            texts["album"] = [] if old is None else [old]
         else:
             updates[field_name] = change["old_value"]
         history.append((field_name, change["new_value"], change["old_value"]))
@@ -187,30 +224,39 @@ def _revert_track(
     ]
     removal_history.extend((REMOVED_PREFIX + r.name, r.text, None) for r in reremovals)
 
-    if not updates and not art_changes and not removal_history:
+    if not updates and not texts and not art_changes and not removal_history:
         return
 
     if dry_run:
         result.reverted += len(history) + len(removal_history)
         return
 
-    if updates:
-        try:
+    try:
+        if updates:
             write_tags(path, apply_changes_to_tags(current_tags, updates), album_prefix)
-        except TagIOError as exc:
-            result.errors.append(f"{path}: file write failed: {exc}")
-            # The restores and re-removals are already saved; log them so they
-            # stay revertible.
-            _log(conn, track_id, removal_history, batch_id, result)
-            return
+        if texts:
+            put_texts(path, texts)
+    except TagIOError as exc:
+        result.errors.append(f"{path}: file write failed: {exc}")
+        # The restores and re-removals are already saved; log them so they
+        # stay revertible.
+        _log(conn, track_id, removal_history, batch_id, result)
+        return
 
     for change in art_changes:
         _restore_art(path, change)
 
-    db_updates: dict[str, object] = {
-        f: to_db_value(f, v) for f, v in updates.items() if f != "album_tag"
-    }
+    db_updates: dict[str, object] = {f: to_db_value(f, v) for f, v in updates.items()}
     TrackRepo(conn).update_tags(track_id, db_updates)
+    # Undone, the Track needs its lookup again, as before the apply.
+    if any(f != "album_tag" for f, *_ in history):
+        TrackRepo(conn).clear_reviewed(track_id)
+
+    change_repo = ChangeRepo(conn)
+    for field_name, before_val, after_val in texts_rows:
+        change_repo.insert_row(
+            track_id, field_name, before_val, after_val, "revert", batch_id
+        )
 
     _log(conn, track_id, history + removal_history, batch_id, result)
 

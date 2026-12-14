@@ -6,21 +6,33 @@ Each performed removal is logged as `removed:<name>` with source `cleanup`,
 even when the tag write that follows fails.
 """
 
+import json
 import sqlite3
 import time
 from pathlib import Path
 
 from crater.db.repo import BatchRepo, ChangeRepo, TrackRepo
-from crater.tags.art import _EXT, ArtBlob, embed_art, read_art, sniff_mime
+from crater.tags.art import (
+    STASH_SUFFIX,
+    ArtBlob,
+    art_count,
+    embed_art,
+    read_art,
+    sniff_mime,
+    stash_art,
+)
 from crater.tags.diff import checksum, read_diff_csv
 from crater.tags.errors import TagIOError
 from crater.tags.io import (
     DEFAULT_ALBUM_PREFIX,
+    TEXTS_PREFIX,
     album_landing,
     bandcamp_purchase,
     join_album,
     read_bare,
     remove_tags,
+    tag_texts,
+    unkept_texts,
     write_tags,
 )
 from crater.tags.models import (
@@ -146,16 +158,14 @@ def _plan_art(d: TrackDiff, *, force: bool, result: ApplyResult) -> ArtBlob | No
 def _embed_art_change(
     d: TrackDiff, blob: ArtBlob, batch_id: int
 ) -> tuple[str, str | None, str | None]:
-    """Stash whatever picture the file carries now so revert can put it back,
+    """Stash every picture the file carries now so revert can put them back,
     embed the staged one, and return the change row."""
     assert d.art is not None
-    current = read_art(d.path)
     stash: Path | None = None
-    if current is not None:
-        ext = _EXT.get(current.mime, "")
-        stash = d.art.staged.parent / "stash" / f"{d.track_id}-{batch_id}{ext}"
+    if art_count(d.path):
+        stash = d.art.staged.parent / "stash" / f"{d.track_id}-{batch_id}{STASH_SUFFIX}"
         stash.parent.mkdir(parents=True, exist_ok=True)
-        stash.write_bytes(current.data)
+        stash.write_bytes(stash_art(d.path))
     embed_art(d.path, blob)
     return ("album_art", str(stash) if stash is not None else None, str(d.art.staged))
 
@@ -213,7 +223,8 @@ def _apply_track(
         history.append(row)
 
     # An album tag in another shape than the configured one is rewritten as
-    # text, so revert can put that exact text back.
+    # text, so revert can put that exact text back; logged too when it lands
+    # unchanged, as revert would otherwise reshape it with the old fields.
     file_text = current_tags.album_tag
     if file_text != join_album(
         album_prefix, current_tags.catalog_number, current_tags.album
@@ -222,7 +233,7 @@ def _apply_track(
         landing = album_landing(
             album_prefix, current_tags, landing_tags.catalog_number, landing_tags.album
         )
-        if landing != file_text:
+        if landing != file_text or updates.keys() & {"album", "catalog_number"}:
             needs_file_write = True
             updates["album_tag"] = landing
             history.append(("album_tag", file_text, landing, "csv-apply"))
@@ -265,10 +276,13 @@ def _apply_track(
     # The tags read before the removals: a value that lived only under a
     # removed name now reads as missing, so write_tags puts it under the
     # written name.
+    texts_rows: list[tuple[str, str, str]] = []
     if needs_file_write or performed:
         updated_tags = apply_changes_to_tags(current_tags, updates)
         try:
+            unkept = unkept_texts(d.path, current_tags)
             write_tags(d.path, updated_tags, album_prefix)
+            written = tag_texts(d.path)
         except TagIOError as exc:
             result.errors.append(f"{d.path}: file write failed: {exc}")
             # The removals are already saved; their rows keep them revertible.
@@ -276,6 +290,11 @@ def _apply_track(
             conn.commit()
             result.applied += len(performed)
             return
+        texts_rows = [
+            (TEXTS_PREFIX + key, json.dumps(texts), json.dumps(written[key]))
+            for key, texts in unkept.items()
+            if written[key] != texts
+        ]
 
     if art_blob is not None:
         history.append((*_embed_art_change(d, art_blob, batch_id), art_source))
@@ -294,6 +313,10 @@ def _apply_track(
     for field_name, before_val, after_val, source in history:
         change_repo.insert_row(
             d.track_id, field_name, before_val, after_val, source, batch_id
+        )
+    for field_name, before_val, after_val in texts_rows:
+        change_repo.insert_row(
+            d.track_id, field_name, before_val, after_val, "csv-apply", batch_id
         )
     _log_removals(conn, d.track_id, performed, batch_id)
 

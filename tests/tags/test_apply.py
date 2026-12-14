@@ -10,7 +10,6 @@ MB lookup is wired.
 """
 
 import sqlite3
-from hashlib import sha256
 from pathlib import Path
 
 import mutagen.flac
@@ -385,11 +384,10 @@ class TestApplyArt:
         change = ChangeRepo(db).get_by_track(track_id, field="album_art")[0]
         stash_dir = staged_art.parent / "stash"
         assert change["old_value"] == str(
-            stash_dir / f"{track_id}-{result.batch_id}.jpg"
+            stash_dir / f"{track_id}-{result.batch_id}.pictures"
         )
         assert change["new_value"] == str(staged_art)
-        stashed = Path(change["old_value"]).read_bytes()
-        assert sha256(stashed).digest() == sha256(EXISTING_JPEG).digest()
+        assert EXISTING_JPEG in Path(change["old_value"]).read_bytes()
 
     def test_presence_drift_is_skipped(
         self,

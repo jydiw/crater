@@ -16,6 +16,10 @@ from crater.tags.models import Removal, TrackTags
 # The album tag in the file carries the Catalog number in this shape.
 DEFAULT_ALBUM_PREFIX = "{catno} {album}"
 
+# Prefixes the tag table key in the field of a change row that holds, as JSON
+# lists, the exact texts under the key's written name a field write would lose.
+TEXTS_PREFIX = "tag:"
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -483,6 +487,44 @@ def _set_texts(
         tags[name] = frame
     else:
         tags[name] = texts
+
+
+def _table(
+    audio: mutagen.mp3.MP3 | mutagen.aiff.AIFF | mutagen.flac.FLAC,
+) -> _TagTable:
+    return _VORBIS_NAMES if isinstance(audio, mutagen.flac.FLAC) else _ID3_NAMES
+
+
+def tag_texts(path: Path) -> dict[str, list[str]]:
+    """Per tag table key ("date" for the release date), the texts the file
+    holds under the key's written name, exactly as stored."""
+    audio = _open(path)
+    return {
+        key: [str(t) for t in _texts(audio, name)]
+        for key, (name, _) in _table(audio).items()
+    }
+
+
+def unkept_texts(path: Path, tags: TrackTags) -> dict[str, list[str]]:
+    """The keys of `tag_texts` whose texts writing `tags` back would not
+    reproduce: several values, a "/total", a spelling the field value drops.
+    Empty keys are left out, and the album, whose text an `album_tag` change
+    row keeps."""
+    values = _to_tag_values(tags)
+    return {
+        key: texts
+        for key, texts in tag_texts(path).items()
+        if key != "album" and texts and texts != [values[key]]
+    }
+
+
+def put_texts(path: Path, texts: dict[str, list[str]]) -> None:
+    """Store each key's texts under its written name, replacing what is there."""
+    audio = _open(path)
+    table = _table(audio)
+    for key, values in texts.items():
+        _set_texts(audio, table[key][0], values)
+    audio.save()
 
 
 def old_copies(path: Path) -> dict[str, list[Removal]]:

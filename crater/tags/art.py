@@ -9,7 +9,7 @@ the Cover Art Archive's image for the release group as a whole — and the first
 one that hands back sniffable bytes wins. Art is staged to a file at diff time
 so the user can look at the image before approving the CSV; apply embeds the
 staged bytes, revert either
-strips the picture or re-embeds the bytes it stashed. Nothing here decodes an
+strips the picture or puts back every picture it stashed. Nothing here decodes an
 image's pixels — the magic bytes decide the format, because an embedded
 picture's declared mime routinely lies, and the width is read from a header
 field.
@@ -17,6 +17,7 @@ field.
 
 from __future__ import annotations
 
+import io
 import struct
 import urllib.request
 from collections.abc import Callable
@@ -61,6 +62,9 @@ _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 _EXT = {"image/jpeg": ".jpg", "image/png": ".png"}
 
 _FRONT_COVER = 3
+
+# Suffix of a stash written by `stash_art`; older stashes are a bare image.
+STASH_SUFFIX = ".pictures"
 
 
 def sniff_mime(data: bytes) -> str | None:
@@ -187,6 +191,43 @@ def _embed_flac_art(path: Path, blob: ArtBlob) -> None:
     picture.data = blob.data
     audio.clear_pictures()
     audio.add_picture(picture)
+    audio.save()
+
+
+def stash_art(path: Path) -> bytes:
+    """Every picture the file holds, every field and in file order, packed so
+    `unstash_art` can put them back exactly: an ID3 tag of the APIC frames, or
+    each FLAC picture block behind its length."""
+    if detect_format(path) == "flac":
+        blocks = [p.write() for p in _open_flac(path).pictures]
+        return b"".join(struct.pack(">I", len(b)) + b for b in blocks)
+    id3 = mutagen.id3.ID3()
+    tags = _open_id3(path).tags
+    for frame in [] if tags is None else tags.getall("APIC"):
+        id3.add(frame)
+    packed = io.BytesIO()
+    id3.save(packed)
+    return packed.getvalue()
+
+
+def unstash_art(path: Path, packed: bytes) -> None:
+    """Replace the file's pictures with those `stash_art` packed."""
+    if detect_format(path) == "flac":
+        audio = _open_flac(path)
+        audio.clear_pictures()
+        pos = 0
+        while pos < len(packed):
+            (size,) = struct.unpack(">I", packed[pos : pos + 4])
+            audio.add_picture(mutagen.flac.Picture(packed[pos + 4 : pos + 4 + size]))
+            pos += 4 + size
+    else:
+        audio = _open_id3(path)
+        if audio.tags is None:
+            audio.add_tags()
+        assert audio.tags is not None
+        audio.tags.delall("APIC")
+        for frame in mutagen.id3.ID3(io.BytesIO(packed)).getall("APIC"):
+            audio.tags.add(frame)
     audio.save()
 
 
