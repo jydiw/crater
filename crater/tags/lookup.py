@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
@@ -675,19 +676,29 @@ def lookup_track(
     enrichers: dict[str, MetadataSource] | None = None,
     mb_genre_fetcher: MbGenreFetcher | None = None,
     art_stager: ArtStager | None = None,
+    on_skip: Callable[[str], None] | None = None,
 ) -> TrackDiff | None:
     """Look up MB tags for one track. Returns a TrackDiff or None when skipped
-    (file gone, nothing to change or report).
+    (file gone, nothing to change or report), passing the reason to `on_skip`.
 
     `enrichers` are extra sources (Deezer, iTunes) merged per
     `lookup_cfg.field_sources`; without them the diff is MB-only.
     """
+
+    def skip(reason: str) -> None:
+        if on_skip is not None:
+            on_skip(reason)
+
     path = Path(track_row["path"])
     track_id = track_row["id"]
     if not path.exists():
+        skip("file not found")
         return None
     if track_row["tags_reviewed_at"] is not None:
-        return _reviewed_diff(track_row, path, lookup_cfg.album_prefix)
+        reviewed = _reviewed_diff(track_row, path, lookup_cfg.album_prefix)
+        if reviewed is None:
+            skip("already reviewed")
+        return reviewed
 
     # A Bandcamp purchase is tagged by the artist: its album text is never
     # reshaped, and the database album is not used to strip it.
@@ -714,6 +725,7 @@ def lookup_track(
         try:
             found = track_releases(conn, client, identity.recording_mbid, duration_s)
         except MBLookupError:
+            skip("MusicBrainz request failed")
             return None
 
         earliest_mbid = found.earliest.get("id") if found.earliest else None
@@ -733,6 +745,7 @@ def lookup_track(
             try:
                 track_list = _cached_release(conn, client, release["id"])
             except MBLookupError:
+                skip("MusicBrainz request failed")
                 return None
             pooled_ids = {entry_id for entry_id, _ in found.pool}
             mb_tags |= _release_position(track_list, pooled_ids, duration_s)
@@ -828,6 +841,7 @@ def lookup_track(
         and not no_release
         and not held
     ):
+        skip("no MusicBrainz match" if identity is None else "nothing to change")
         return None
 
     decision, confidence = (

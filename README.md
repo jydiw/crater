@@ -127,9 +127,12 @@ Progress prints one line per track:
 
 ```
 [1/3] Night Ferry — Harbour Lights … 4 change(s)
-[2/3] ? — unknown.flac … skipped
+[2/3] ? — unknown.flac … skipped: no MusicBrainz match
 [3/3] Low Tide Club — Saltwater … 2 change(s)
 ```
+
+A skipped track says why: file not found, already reviewed, MusicBrainz
+request failed, no MusicBrainz match, or nothing to change.
 
 **Identity.** A MusicBrainz search hit is taken when its length is within 3 s
 of the file's, its artist matches the file's, and either its score is ≥ 0.90 or

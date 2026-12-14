@@ -132,6 +132,7 @@ def generate_diff(
     for i, (tid, path) in enumerate(registered, 1):
         row = repo.get_by_id(tid)
         assert row is not None
+        reasons: list[str] = []
         diff = lookup_track(
             conn,
             client,
@@ -140,11 +141,12 @@ def generate_diff(
             enrichers=enrichers,
             mb_genre_fetcher=mb_genre_fetcher,
             art_stager=art_stager,
+            on_skip=reasons.append,
         )
         if progress is not None:
             label = f"{row['artist'] or '?'} — {row['title'] or path.name}"
             if diff is None:
-                progress(f"[{i}/{total}] {label} … skipped")
+                progress(f"[{i}/{total}] {label} … skipped: {reasons[0]}")
             else:
                 n = len(diff.changed_fields()) + len(diff.removals)
                 progress(f"[{i}/{total}] {label} … {n} change(s)")

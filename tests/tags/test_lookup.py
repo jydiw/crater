@@ -183,6 +183,49 @@ class TestReviewedSkip:
         assert client.mb_calls == 0
 
 
+class TestSkipReason:
+    def test_a_missing_file_reports_file_not_found(
+        self, db: sqlite3.Connection, flac_with_tags: Path
+    ) -> None:
+        row = _register(db, flac_with_tags)
+        flac_with_tags.unlink()
+        reasons: list[str] = []
+
+        diff = lookup_track(
+            db, StubClient(), row, lookup_cfg=_cfg(), on_skip=reasons.append
+        )
+
+        assert diff is None
+        assert reasons == ["file not found"]
+
+    def test_a_reviewed_track_reports_already_reviewed(
+        self, db: sqlite3.Connection, flac_with_tags: Path
+    ) -> None:
+        row = _register(db, flac_with_tags)
+        TrackRepo(db).mark_reviewed(row["id"], int(time.time()))
+        row = TrackRepo(db).get_by_id(row["id"])
+        reasons: list[str] = []
+
+        diff = lookup_track(
+            db, StubClient(), row, lookup_cfg=_cfg(), on_skip=reasons.append
+        )
+
+        assert diff is None
+        assert reasons == ["already reviewed"]
+
+    def test_a_track_with_a_diff_reports_nothing(
+        self, db: sqlite3.Connection, flac_with_tags: Path
+    ) -> None:
+        row = _register(db, flac_with_tags)
+        client = StubClient(search_matches=[_search_match()])
+        reasons: list[str] = []
+
+        diff = lookup_track(db, client, row, lookup_cfg=_cfg(), on_skip=reasons.append)
+
+        assert diff is not None
+        assert reasons == []
+
+
 class TestSkipFingerprint:
     def test_high_stored_confidence_skips_fingerprint(
         self, db: sqlite3.Connection, flac_with_tags: Path

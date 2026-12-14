@@ -27,6 +27,7 @@ from crater.tags.art import (
     embed_art,
     read_art,
 )
+from crater.tags.errors import MBLookupError
 from crater.tags.io import read_tags
 from crater.tags.lookup import AcoustIdMatch, LookupConfig
 from crater.tags.models import TAGGABLE_FIELDS, ArtChange, Removal, TrackDiff
@@ -1082,3 +1083,62 @@ class TestCsvRemovals:
         generate_diff(db, [path], client=client, progress=lines.append)
 
         assert lines == ["[1/1] Test Artist — Test Track … 1 change(s)"]
+
+    def test_the_progress_line_names_a_missed_match(
+        self, db: sqlite3.Connection, flac_with_tags: Path
+    ) -> None:
+        lines: list[str] = []
+
+        generate_diff(
+            db,
+            [flac_with_tags],
+            client=StubClient(),
+            lookup_cfg=LookupConfig(fingerprint_enabled=False),
+            progress=lines.append,
+        )
+
+        assert lines == [
+            "[1/1] Test Artist — Test Track … skipped: no MusicBrainz match"
+        ]
+
+    def test_the_progress_line_names_nothing_to_change(
+        self, db: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        path = _write_silent_flac(
+            tmp_path / "already.flac",
+            tags={
+                "title": "Test Track",
+                "artist": "Test Artist",
+                "album": "Test Album",
+                "date": "1996-09-23",
+                "label": "Test Label",
+                "musicbrainz_trackid": "rec-abc",
+                "musicbrainz_albumid": "rel-test",
+                "musicbrainz_earliestid": "rel-test",
+            },
+        )
+        official = _release("rel-test", "Test Album", "1996-09-23", label="Test Label")
+        client = StubClient(
+            matches=[AcoustIdMatch(0.95, "rec-abc")],
+            recording=_already_tagged_recording(official),
+        )
+        lines: list[str] = []
+
+        generate_diff(db, [path], client=client, progress=lines.append)
+
+        assert lines == ["[1/1] Test Artist — Test Track … skipped: nothing to change"]
+
+    def test_the_progress_line_names_a_failed_request(
+        self, db: sqlite3.Connection, flac_with_tags: Path
+    ) -> None:
+        client = StubClient(
+            matches=[AcoustIdMatch(0.95, "rec-abc")],
+            mb_error=MBLookupError("mb down"),
+        )
+        lines: list[str] = []
+
+        generate_diff(db, [flac_with_tags], client=client, progress=lines.append)
+
+        assert lines == [
+            "[1/1] Test Artist — Test Track … skipped: MusicBrainz request failed"
+        ]
