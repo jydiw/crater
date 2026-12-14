@@ -1,0 +1,63 @@
+# crater
+
+A tagging and library tool for one DJ's music collection. This glossary fixes the words used when deciding what a file is and which release its tags describe.
+
+## Language
+
+### What a file is
+
+**Track**:
+One audio file in the library.
+_Avoid_: Song, entry
+
+**Recording**:
+One specific piece of audio, recognised by its name and its length together. Two files with the same name but different lengths are different Recordings; a shorter edit is never the same Recording as the full-length one.
+_Avoid_: Version, edit, mix (as a synonym), unique entry
+
+### Where tags come from
+
+**Release**:
+One published issue of one or more Recordings, with its own date, label, catalog number and format.
+_Avoid_: Album (an album is one kind of Release)
+
+**Release group**:
+Every issue of one single, EP, album or compilation taken together: vinyl, CD, digital and reissues.
+_Avoid_: Album (when the issues differ), edition
+
+**Earliest release**:
+The earliest-dated Release that is official (not a promo or bootleg) and carries a given Recording, in any format. DJ-mix and compilation Releases count only when no single, EP or album carries the Recording.
+_Avoid_: Original release, first pressing
+
+**Pinned release**:
+A Release the user chose for a Track from those that carry its Recording, which supplies its tags in place of the Earliest release until the pin is cleared. Several Tracks can share one Pinned release; that is how an album or compilation is kept together.
+_Avoid_: Acquired release, album mode, single mode, override
+
+**Reissue**:
+A Track whose own title or album names it a remaster, reissue, re-release or anniversary edition. A Reissue takes its tags only from a Pinned release, never from the Earliest release.
+_Avoid_: Remaster (as the general word)
+
+**Catalog number**:
+The identifier a label prints on a Release, such as ANJ-014.
+_Avoid_: Cat no, release number
+
+**Source**:
+An external catalogue that supplies tag values, such as MusicBrainz or Deezer.
+_Avoid_: Provider, distributor
+
+**Distributor stamp**:
+Unwanted text left in a Track's comment by whoever passed the file along, such as a promo pool, a download blog or a release group: a web address, or a group name such as "GAF".
+_Avoid_: Distributor information, watermark, junk
+
+**Store mark**:
+Text left in a Track's comment by the shop it was bought from, such as "Visit https://artist.bandcamp.com". A Store mark is wanted; it is never a Distributor stamp.
+_Avoid_: Distributor stamp (for shop text), purchase note
+
+**House style**:
+crater's own spelling rules applied on top of what a Source supplies: the mix descriptor in a title is capitalised ("Armin van Buuren Remix", "Radio Edit"), and artist names stay as credited.
+_Avoid_: Normalisation, as printed
+
+### Playing
+
+**Playlist**:
+An ordered set of Tracks built for playing and exported to DJ software.
+_Avoid_: Using "playlist" for a batch of files being tagged together

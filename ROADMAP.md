@@ -1,8 +1,8 @@
 # crater roadmap — macOS app direction
 
-Status: adopted 2026-07-03, revised 2026-07-30. Supersedes the "Build order"
-section of CLAUDE.md. Context: personal tool for one DJ, not distributed.
-Licensing notes below only matter if that changes.
+Status: adopted 2026-07-03, revised 2026-07-30 and 2026-11-25. Supersedes the
+"Build order" section of CLAUDE.md. Context: personal tool for one DJ, not
+distributed. Licensing notes below only matter if that changes.
 
 ## What changed and why
 
@@ -45,6 +45,21 @@ symlink trees are shelved — in-app filtering slices the library the same way
 without a filesystem tree to keep in sync. The store's physical migration is
 deferred as well: crater computes `content_hash` in place, no file moves.
 
+### Revision 2026-11-25
+
+A new phase goes in ahead of the app shell: **release-accurate tagging** (P2).
+P1 can find a release, but it cannot yet pick the right one or write
+everything a DJ reads off it. It never requests the label from MusicBrainz and
+reads no catalog number or remixer. It does not filter out promos, and it
+sorts a year-only date ahead of a full date in the same year, so a promo CD-R
+can win. There is no way to choose a release by hand, no AIFF support, and no
+cleanup of the distributor text left in comments. A review screen built now
+would review incomplete tags, so the engine work comes first, and the app
+shell, the browser and the rille import each move down one phase. P2 is engine
+and CLI only: no GUI, no playlists. Its vocabulary is in CONTEXT.md; the
+name-plus-length rule for a Recording is
+`docs/adr/0001-recording-is-name-plus-length.md`.
+
 ## Decision log
 
 | decision | choice | rationale | revisit if |
@@ -73,9 +88,9 @@ deferred as well: crater computes `content_hash` in place, no file moves.
 | iTunes Search API | none | genre (Apple taxonomy), release date — **built** | done |
 | Cover Art Archive | none | album art (embedded, not just fetched) — **built** | done |
 | AcoustID | free key, one signup | fingerprint → recording MBID — **built**, becomes optional | done |
-| rille | none — local SQLite DB | key + `key_source`, joined on `content_hash` | P4 |
+| rille | none — local SQLite DB | key + `key_source`, joined on `content_hash` | P5 |
 | Beatport | none (scraping) | DJ-accurate genre, key, BPM, catalog # | parked |
-| Discogs | free personal token | label/catalog depth | parked |
+| Discogs | free personal token | label/catalog depth | P2, only if needed |
 | Spotify | app registration; audio-features API deprecated | — | skip |
 
 Field-priority merge is config, e.g.:
@@ -116,7 +131,48 @@ Verify: stub-based tests per adapter (mock network layer, per repo convention);
 live smoke on 3 real files showing BPM from Deezer + genre merge order + art
 embedded and readable back by mutagen.
 
-### P2 — app skeleton + tag review screen  [Opus: new surface]
+### P2 — release-accurate tagging  [done 2026-12-11]
+Engine and CLI only. Capitalised terms are defined in CONTEXT.md.
+- Recording identity: a Track matches a Recording by name plus length (within
+  3 s); MusicBrainz recordings that share both are pooled
+  (`docs/adr/0001-recording-is-name-plus-length.md`).
+- Earliest release: the earliest-dated official Release that carries the
+  Recording, in any format; compilations and DJ mixes count only when no
+  single, EP or album carries it. The lookup requests labels, media and
+  release groups, so label, catalog number, format, status and type are known.
+- Pinned release: one command lists the candidate Releases for a Track (date,
+  format, label, catalog number, type); one pins by number. A pin must carry
+  the Recording. Replaces the `acquired` choice of `--source` / `tags.prefer`.
+- Group pin: name several files, list the Releases that hold all of them, pin
+  one. The only path that fills track number, disc number and album artist.
+- Reissue: a Track that names itself a remaster, reissue, re-release or
+  anniversary edition is held until it is pinned.
+- Fields: remixer (no producers, no Mix Name); catalog number in its own tag
+  and as an album prefix (`ANJ-014 Sky Falls Down`; on by default, format in
+  config, album and number kept separate in the DB); House style on titles
+  (mix descriptor capitalised; "(Original Mix)" kept when present, never
+  added). Label, catalog number and album artist are each written under one
+  tag name, and known duplicate names are deleted.
+- AIFF (`.aif`, `.aiff`) alongside MP3 and FLAC.
+- Art: a digital issue in the same Release group, then Deezer or iTunes, then
+  any format.
+- Cleanup: comment and description only, on every file, matched or not. Remove
+  web addresses unless the site is on the Store mark keep list, and remove
+  Distributor stamps on a user-kept list. Serato, Traktor and cue data and the
+  user's own notes are never touched. A report lists the most common comment
+  values in the library.
+- Source note: which Source supplied each field, per field in the DB plus one
+  custom tag in the file.
+- Discogs adapter only if the live run leaves more than 7 of 35 files without
+  a Release.
+Verify: stub-based tests per rule (network layer mocked, real audio fixtures);
+a probe file per format, each tag holding its own name, opened in rekordbox to
+settle which tag each column reads; a live run on the 35 copies in
+`~/crater-sample`, where OceanLab "Sky Falls Down (Armin van Buuren Remix)"
+(10:21) lands on the 2002 single by default and on ANJ-014 when pinned; every
+removal shows in the diff and reverts.
+
+### P3 — app skeleton + tag review screen  [Opus: new surface]
 - `crater/app/` — UI as static web files + a JSON bridge, runnable two ways:
   `crater app` (pywebview window, `js_api`) and `crater app --dev` (localhost
   server, open in a browser). Same files, same bridge surface. The dev mode
@@ -130,10 +186,10 @@ Verify: in `--dev` mode, run a diff against fixtures, accept 2 / reject 1,
 confirm `tag_batches` + `tag_history` rows match; same flow smoke-checked once
 in the pywebview window; engine test suite untouched.
 
-### P3 — library browser + playlists + rekordbox export  [Opus: multi-surface]
-The phase the revision exists for. Depends on P2.
+### P4 — library browser + playlists + rekordbox export  [Opus: multi-surface]
+The phase the 2026-07-30 revision exists for. Depends on P3.
 - `content_hash` computed **in place** — hash every tracked file, backfill the
-  column, no file moves. It is rille's join key (P4) and it makes duplicate
+  column, no file moves. It is rille's join key (P5) and it makes duplicate
   detection a plain SQL query: same `recording_mbid`, different `content_hash`
   = the same track owned twice (320 vs FLAC vs old rip). Surface duplicates in
   the browser as a filter.
@@ -147,14 +203,14 @@ The phase the revision exists for. Depends on P2.
   (`Location` as `file://localhost/...` percent-encoded) plus a `PLAYLISTS`
   node. XML is the supported import bridge; no writes to rekordbox's own DB.
 - Planning aids: Camelot adjacency suggestions (±1 number, A↔B swap) and a BPM
-  window (±6%, configurable), live once P4 lands keys.
+  window (±6%, configurable), live once P5 lands keys.
 Verify: against a seeded DB, each browser filter's result set matches the
 equivalent SQL query row-for-row; exported XML validates against a known-good
 rekordbox export's structure and imports into rekordbox with playlist order
 intact; every path in an exported `.m3u8` resolves on disk; re-hashing an
 unmodified library is a no-op (zero rows updated).
 
-### P4 — rille key integration  [Sonnet: well-specified]
+### P5 — rille key integration  [Sonnet: well-specified]
 Detection, benchmarking, and key review all live in rille. crater's side is a
 small read-only adapter, nothing more.
 - Open rille's SQLite DB read-only, select tracks whose key is
@@ -176,31 +232,31 @@ rows are never imported; all 24 canonical spellings round-trip.
 
 - **Energy/situation tagging** (1–5 energy; opener/peak/closer) — playlist
   planning has no energy data to plan with, and energy arc matters more than
-  key compatibility for set flow. Capture surface is now either the P3 browser
+  key compatibility for set flow. Capture surface is now either the P4 browser
   (inline edit while culling) or rille's review flow, where the user is already
-  listening end-to-end. Wants its schema column decided before P3's migration.
+  listening end-to-end. Wants its schema column decided before P4's migration.
 - **Watched staging folder** — watchdog on a drop folder, auto-hash + lookup,
   notify when tracks await review. Turns crater into a pipeline rather than a
   chore.
 - **Library integrity doctor** — verify stored hashes still match file
-  contents, find orphaned DB rows and missing files. Fits alongside P3's
+  contents, find orphaned DB rows and missing files. Fits alongside P4's
   hashing pass.
 - **Local BPM detection fallback** — for tracks Deezer doesn't know (edits,
   bootlegs). rille already loads and analyzes the audio, so it is the cheaper
   home for this than a second analysis pass in crater.
-- **Serato crate export** alongside rekordbox XML at P3 (platform-agnostic
+- **Serato crate export** alongside rekordbox XML at P4 (platform-agnostic
   goal). Stretch: transition preview (key/BPM-matched A→B audition) — native
   AVAudioUnitTimePitch does this well, webview DSP poorly; a reason the Swift
   shell migration might eventually pay for itself.
 
 ## Parked / out of scope
 
-- **Views / symlink trees** — shelved indefinitely as of 2026-07-30. The P3
+- **Views / symlink trees** — shelved indefinitely as of 2026-07-30. The P4
   browser slices the library along the same axes without a derived tree to
   rebuild, relink, or let drift. Revisit only if in-app browsing proves
   insufficient, or if some other tool needs filesystem-shaped access.
 - **Store physical migration** — moving files into a content-hash-named
-  `store/` is deferred; P3 computes `content_hash` in place. **Wrinkle:** once
+  `store/` is deferred; P4 computes `content_hash` in place. **Wrinkle:** once
   rekordbox holds file paths, moving files breaks every reference in it. So the
   move has to happen either before rekordbox is deeply wired, or as a planned
   one-time re-import. Decide before that debt compounds, not after.
