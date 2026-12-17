@@ -10,6 +10,7 @@ remix for a near-miss query.
 Responses are cached in `source_cache` under their full URL and every request
 goes through the shared rate limiter. A source that fails — network down,
 malformed JSON, no believable hit — proposes nothing; it never breaks a diff.
+A failed request is counted in `failed_requests` and never cached.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from __future__ import annotations
 import json
 import urllib.parse
 import urllib.request
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol
@@ -33,6 +35,15 @@ DEEZER_RPS = 10.0
 ITUNES_RPS = 0.3
 CAA_RPS = 1.0
 MB_RPS = 1.0
+# MB sheds load with 503s and expects clients to retry; the fetcher's rate
+# limiter already spaces attempts at least a second apart.
+MB_ATTEMPTS = 4
+
+# Failed requests per Source; a diff reports how much each grew over a Track
+# and over the run.
+# shortcut: one count for the whole process, so two diffs running at once would
+# mix their counts; upgrade when the app shell runs diffs concurrently.
+failed_requests: Counter[str] = Counter()
 
 KNOWN_SOURCES = frozenset(
     {
@@ -132,17 +143,20 @@ def _cached_json(
     limiter: RateLimiter,
     bucket: str,
     rps: float,
+    attempts: int = 1,
 ) -> object | None:
     """Cache-first GET keyed by the full URL. `bucket` names both the rate-limit
-    bucket and the cache's source column."""
+    bucket and the cache's source column, and the Source a failure counts for."""
     payload = cache.get(bucket, url)
     if payload is not None:
         return payload
-    payload = fetch(url, limiter=limiter, bucket=bucket, rps=rps)
-    if payload is None:
-        return None
-    cache.put(bucket, url, payload)
-    return payload
+    for _ in range(attempts):
+        payload = fetch(url, limiter=limiter, bucket=bucket, rps=rps)
+        if payload is not None:
+            cache.put(bucket, url, payload)
+            return payload
+    failed_requests[bucket] += 1
+    return None
 
 
 def _deezer_search(
@@ -434,6 +448,7 @@ class MbGenreFetcher:
             limiter=self.limiter,
             bucket="musicbrainz",
             rps=MB_RPS,
+            attempts=MB_ATTEMPTS,
         )
         best: tuple[float, str] | None = None
         for entry in _entries(payload, "genres"):

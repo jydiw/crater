@@ -42,6 +42,7 @@ from crater.tags.enrich import (
     ITunesArtSource,
     ITunesSource,
     MbGenreFetcher,
+    failed_requests,
     unknown_field_names,
     unknown_source_names,
 )
@@ -205,6 +206,7 @@ def tags_diff(
     conn = open_db(db_path)
     cache = SourceCacheRepo(conn)
     art_sources = _art_sources(cfg_mod.tags_art_sources(crater_cfg), cache, limiter)
+    seen_failures = failed_requests.copy()
     diffs = generate_diff(
         conn,
         list(paths),
@@ -222,12 +224,13 @@ def tags_diff(
 
     if not diffs:
         click.echo("tracks registered. no MB differences found.")
-        return
-
-    out_path = _resolve_out_path(out, library_root)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    write_diff_csv(diffs, out_path)
-    click.echo(f"wrote {len(diffs)} track diff(s) to {out_path}")
+    else:
+        out_path = _resolve_out_path(out, library_root)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        write_diff_csv(diffs, out_path)
+        click.echo(f"wrote {len(diffs)} track diff(s) to {out_path}")
+    for name, count in sorted((failed_requests - seen_failures).items()):
+        click.echo(f"warning: {count} {name} request(s) failed", err=True)
 
 
 @tags.command("apply")

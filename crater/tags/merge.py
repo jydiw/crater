@@ -1,9 +1,11 @@
 """Multi-source field merge.
 
 Each source proposes values for the fields it can speak to; `merge_proposals`
-picks a winner per field from a priority list. A source is asked once per track
-for every field it might answer, so an adapter can hide a single API call behind
-`propose` without the merge loop fanning out one request per field.
+picks a winner per field from a priority list. A source is asked at once for
+every field it might answer, so an adapter can hide a single API call behind
+`propose` without the merge loop fanning out one request per field. A field is
+left out until every source ahead of it in that field's order has been asked,
+so the source is asked again for it only when those came up empty.
 """
 
 from __future__ import annotations
@@ -109,6 +111,7 @@ def merge_proposals(
     winners: dict[str, str] = {}
     resolved: set[str] = set()
     proposals: dict[str, dict[str, str | None]] = {}
+    asked: dict[str, frozenset[str]] = {}
     year_source: str | None = None
 
     def preserved(name: str) -> bool:
@@ -117,6 +120,13 @@ def merge_proposals(
             return True
         return name in preserve_if_set and bool(ctx.before.get(name))
 
+    def ahead_asked(f: str, source_name: str) -> bool:
+        order = field_order[f]
+        return all(
+            s not in sources or f in asked.get(s, ())
+            for s in order[: order.index(source_name)]
+        )
+
     def wanted_from(source_name: str) -> frozenset[str]:
         return frozenset(
             f
@@ -124,6 +134,8 @@ def merge_proposals(
             if source_name in field_order.get(f, ())
             and f not in resolved
             and not preserved(f)
+            and f not in asked.get(source_name, ())
+            and ahead_asked(f, source_name)
         )
 
     for field_name in TAGGABLE_FIELDS:
@@ -133,8 +145,12 @@ def merge_proposals(
             source = sources.get(source_name)
             if source is None:
                 continue
-            if source_name not in proposals:
-                proposals[source_name] = source.propose(ctx, wanted_from(source_name))
+            if field_name not in asked.get(source_name, ()):
+                wanted = wanted_from(source_name)
+                proposals.setdefault(source_name, {}).update(
+                    source.propose(ctx, wanted)
+                )
+                asked[source_name] = asked.get(source_name, frozenset()) | wanted
             value = proposals[source_name].get(field_name)
             if value is None:
                 continue

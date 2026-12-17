@@ -51,10 +51,12 @@ from crater.db.repo import PinRepo, SourceCacheRepo, TrackRepo
 from crater.tags.art import ArtStager, art_count
 from crater.tags.cleanup import DEFAULT_KEEP_SITES, judge_comment
 from crater.tags.enrich import (
+    MB_ATTEMPTS,
     MB_RPS,
     Fetcher,
     MbGenreFetcher,
     MbSource,
+    failed_requests,
     get_json,
 )
 from crater.tags.errors import MBLookupError, TagIOError
@@ -107,9 +109,6 @@ ACOUSTID_RPS = 3.0
 MB_SEARCH_LIMIT = 100
 MB_WS = "https://musicbrainz.org/ws/2"
 MB_BROWSE_LIMIT = 100  # the most MB returns per browse page
-# MB sheds load with 503s and expects clients to retry; the fetcher's rate
-# limiter already spaces attempts at least a second apart.
-MB_ATTEMPTS = 4
 # P1 cached the musicbrainzngs payload, which has no Release data, under
 # "mb-recording", and "mb-recording-releases" entries have no remixer credits;
 # a new source name makes those entries miss.
@@ -721,6 +720,7 @@ def lookup_track(
     digital: dict[str, Any] | None = None
     recording_mbid: str | None = None
     duration_s = read_duration(path)
+    seen_failures = failed_requests.copy()
     if identity is not None:
         try:
             found = track_releases(conn, client, identity.recording_mbid, duration_s)
@@ -822,6 +822,8 @@ def lookup_track(
         if held
         else _propose_art(ctx, art_stager, lookup_cfg, release_changed, kept)
     )
+    for source_name, count in (failed_requests - seen_failures).items():
+        ctx.notes.append(f"{source_name}: {count} request(s) failed")
 
     # Also when the supplied value equals the file's: a label held only under
     # an old name still has to move to the written one.

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import io
 import struct
+import urllib.error
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -36,6 +37,7 @@ from crater.tags.enrich import (
     USER_AGENT,
     ArtCandidate,
     ArtSource,
+    failed_requests,
 )
 from crater.tags.errors import TagIOError
 from crater.tags.io import detect_format
@@ -256,12 +258,15 @@ def fetch_bytes(
     rps: float,
     timeout: float = 10.0,
 ) -> bytes | None:
-    """GET raw bytes. Any failure at all is None: art is optional."""
+    """GET raw bytes. A 404 is empty bytes, the answer "no such image"; any
+    other failure at all is None: art is optional."""
     limiter.acquire(bucket, rps)
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             return response.read()
+    except urllib.error.HTTPError as exc:
+        return b"" if exc.code == 404 else None
     except Exception:
         return None
 
@@ -371,17 +376,14 @@ class ArtStager:
 
     def _get(self, candidate: ArtCandidate) -> bytes | None:
         bucket, rps = _ART_LIMITS.get(candidate.source, (candidate.source, 1.0))
-        data = self.fetch(candidate.url, limiter=self.limiter, bucket=bucket, rps=rps)
-        if data is None and candidate.source in (
-            CAA_SOURCE,
-            CAA_DIGITAL_SOURCE,
-            CAA_RELEASE_SOURCE,
-        ):
+        urls = [candidate.url]
+        if candidate.source in (CAA_SOURCE, CAA_DIGITAL_SOURCE, CAA_RELEASE_SOURCE):
             # Not every release has the 1200px thumbnail; the full front does.
-            data = self.fetch(
-                candidate.url.replace("front-1200", "front"),
-                limiter=self.limiter,
-                bucket=bucket,
-                rps=rps,
-            )
-        return data
+            urls.append(candidate.url.replace("front-1200", "front"))
+        for url in urls:
+            data = self.fetch(url, limiter=self.limiter, bucket=bucket, rps=rps)
+            if data is None:
+                failed_requests[candidate.source] += 1
+            elif data:
+                return data
+        return None
