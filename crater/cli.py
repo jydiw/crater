@@ -145,13 +145,6 @@ def tags() -> None:
     "Default: {library_root}/review/YYYY-MM-DD-HHMMSS.csv",
 )
 @click.option(
-    "--track",
-    "track_ids",
-    multiple=True,
-    type=int,
-    help="Restrict to track IDs (repeatable).",
-)
-@click.option(
     "--replace-art",
     is_flag=True,
     default=False,
@@ -162,16 +155,15 @@ def tags_diff(
     ctx: click.Context,
     paths: tuple[Path, ...],
     out: Path | None,
-    track_ids: tuple[int, ...],
     replace_art: bool,
 ) -> None:
-    """Register tracks and generate a MB tag diff CSV for review.
+    """Register tracks and generate a multi-source tag diff CSV for review.
 
     New files are registered (existing file tags written to DB) automatically.
-    The review CSV only contains MB-proposed changes.
+    MusicBrainz supplies identity and Release; Deezer, iTunes and MB genres enrich.
     """
-    if not paths and not track_ids:
-        click.echo("error: provide at least one PATH or --track ID", err=True)
+    if not paths:
+        click.echo("error: provide at least one PATH", err=True)
         sys.exit(1)
 
     db_path: Path = ctx.obj["db_path"]

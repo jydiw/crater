@@ -203,23 +203,30 @@ class TestCliPrune:
 # ---------------------------------------------------------------------------
 
 
+@pytest.fixture()
+def no_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("crater.cli.RealMbClient", lambda **kw: object())
+    monkeypatch.setattr("crater.cli.generate_diff", lambda *a, **kw: [])
+
+
 class TestCliDiffSources:
+    @pytest.mark.usefixtures("no_lookup")
     def test_unknown_source_and_field_are_warned_about(
-        self, cli: Callable[..., Result], tmp_path: Path, track_id: int
+        self, cli: Callable[..., Result], tmp_path: Path, flac_with_tags: Path
     ) -> None:
         config = tmp_path / "xdg" / "crater" / "config.toml"
         config.parent.mkdir(parents=True, exist_ok=True)
         config.write_text('[tags.sources]\ngenre = ["beatport"]\nmood = ["deezer"]\n')
 
-        # --track with no PATH registers nothing, so no lookup is attempted.
-        result = cli("tags", "diff", "--track", str(track_id))
+        result = cli("tags", "diff", str(flac_with_tags))
 
         assert result.exit_code == 0
         assert "warning: unknown tag source 'beatport' (skipped)" in result.output
         assert "warning: unknown tag field 'mood' (skipped)" in result.output
 
+    @pytest.mark.usefixtures("no_lookup")
     def test_the_new_fields_are_not_warned_about(
-        self, cli: Callable[..., Result], tmp_path: Path, track_id: int
+        self, cli: Callable[..., Result], tmp_path: Path, flac_with_tags: Path
     ) -> None:
         config = tmp_path / "xdg" / "crater" / "config.toml"
         config.parent.mkdir(parents=True, exist_ok=True)
@@ -232,7 +239,7 @@ class TestCliDiffSources:
             'mood = ["deezer"]\n'
         )
 
-        result = cli("tags", "diff", "--track", str(track_id))
+        result = cli("tags", "diff", str(flac_with_tags))
 
         assert result.exit_code == 0
         for name in ("remixer", "catalog_number", "album_artist", "disc_no"):
@@ -241,14 +248,13 @@ class TestCliDiffSources:
 
     @pytest.mark.parametrize("key", ["keep_sites", "stamps"])
     def test_the_cleanup_lists_are_read_from_the_config(
-        self, cli: Callable[..., Result], tmp_path: Path, track_id: int, key: str
+        self, cli: Callable[..., Result], tmp_path: Path, flac_with_tags: Path, key: str
     ) -> None:
         config = tmp_path / "xdg" / "crater" / "config.toml"
         config.parent.mkdir(parents=True, exist_ok=True)
         config.write_text(f'[tags.cleanup]\n{key} = "QXR CREW"\n')
 
-        # --track with no PATH registers nothing, so no lookup is attempted.
-        result = cli("tags", "diff", "--track", str(track_id))
+        result = cli("tags", "diff", str(flac_with_tags))
 
         assert isinstance(result.exception, ConfigError)
         assert f"tags.cleanup.{key} must be a list of strings" in str(result.exception)
@@ -257,7 +263,7 @@ class TestCliDiffSources:
         self,
         cli: Callable[..., Result],
         tmp_path: Path,
-        track_id: int,
+        flac_with_tags: Path,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         config = tmp_path / "xdg" / "crater" / "config.toml"
@@ -276,7 +282,7 @@ class TestCliDiffSources:
         monkeypatch.setattr("crater.cli.RealMbClient", lambda **kw: object())
         monkeypatch.setattr("crater.cli.generate_diff", _capture)
 
-        result = cli("tags", "diff", "--track", str(track_id))
+        result = cli("tags", "diff", str(flac_with_tags))
 
         assert result.exit_code == 0
         [lookup_cfg] = seen
@@ -311,7 +317,7 @@ class TestCliDiffSources:
         self,
         cli: Callable[..., Result],
         tmp_path: Path,
-        track_id: int,
+        flac_with_tags: Path,
         monkeypatch: pytest.MonkeyPatch,
         config_text: str,
         names: tuple[str, ...],
@@ -328,14 +334,15 @@ class TestCliDiffSources:
         monkeypatch.setattr("crater.cli.RealMbClient", lambda **kw: object())
         monkeypatch.setattr("crater.cli.generate_diff", _capture)
 
-        result = cli("tags", "diff", "--track", str(track_id))
+        result = cli("tags", "diff", str(flac_with_tags))
 
         assert result.exit_code == 0
         [stager] = seen
         assert tuple(s.name for s in stager.sources) == names
 
+    @pytest.mark.usefixtures("no_lookup")
     def test_the_caa_steps_are_not_warned_about_but_an_unknown_name_is(
-        self, cli: Callable[..., Result], tmp_path: Path, track_id: int
+        self, cli: Callable[..., Result], tmp_path: Path, flac_with_tags: Path
     ) -> None:
         config = tmp_path / "xdg" / "crater" / "config.toml"
         config.parent.mkdir(parents=True, exist_ok=True)
@@ -344,7 +351,7 @@ class TestCliDiffSources:
             '"coverartarchive-digital", "pinterest"]\n'
         )
 
-        result = cli("tags", "diff", "--track", str(track_id))
+        result = cli("tags", "diff", str(flac_with_tags))
 
         assert result.exit_code == 0
         assert "coverartarchive-release" not in result.output
@@ -352,12 +359,21 @@ class TestCliDiffSources:
         assert "warning: unknown tag source 'pinterest' (skipped)" in result.output
 
     def test_the_source_option_no_longer_exists(
-        self, cli: Callable[..., Result], track_id: int
+        self, cli: Callable[..., Result]
     ) -> None:
-        result = cli("tags", "diff", "--source", "acquired", "--track", str(track_id))
+        result = cli("tags", "diff", "--source", "acquired")
 
         assert result.exit_code == 2
         assert "No such option: --source" in result.output
+
+    def test_the_track_option_no_longer_exists(
+        self, cli: Callable[..., Result]
+    ) -> None:
+        result = cli("tags", "diff", "--track", "1")
+
+        assert result.exit_code == 2
+        assert "No such option: --track" in result.output
+        assert "--track" not in cli("tags", "diff", "--help").output
 
 
 # ---------------------------------------------------------------------------

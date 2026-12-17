@@ -120,9 +120,6 @@ crater tags diff track.flac --replace-art
 crater tags diff track.flac --out tmp/review.csv
 ```
 
-`--track ID` (repeatable) is accepted but has no effect: the IDs are never
-used, so name the files as PATHs.
-
 Progress prints one line per track:
 
 ```
