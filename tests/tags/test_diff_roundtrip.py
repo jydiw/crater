@@ -829,12 +829,11 @@ class TestReleaseArt:
         embed_art(flac_with_tags, ArtBlob(JPEG_A, "image/jpeg"))
         stager = self._stager(tmp_path, {_VINYL_1200: PNG_A})
         out = tmp_path / "diff.csv"
-        write_diff_csv(
-            generate_diff(
-                db, [flac_with_tags], client=self._client(), art_stager=stager
-            ),
-            out,
+        [diff] = generate_diff(
+            db, [flac_with_tags], client=self._client(), art_stager=stager
         )
+        diff.decision = "accept"  # held: the Release is later than the file's 1996
+        write_diff_csv([diff], out)
 
         applied = apply_diff(db, out)
         after_apply = read_art(flac_with_tags)

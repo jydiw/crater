@@ -1045,6 +1045,7 @@ class TestGroupPinAcrossApply:
 def _apply(db: sqlite3.Connection, path: Path, tmp_path: Path, name: str) -> str:
     """Diff and apply `path`; returns the album written."""
     [diff] = generate_diff(db, [path], client=_client(), lookup_cfg=CFG)
+    diff.decision = "accept"  # the 1996 file moves to a 2002 Release; accepted
     csv = tmp_path / f"{name}.csv"
     write_diff_csv([diff], csv)
     apply_diff(db, csv)
@@ -1092,3 +1093,95 @@ class TestPinAcrossApplies:
         forget_track(db, track_id)
 
         assert db.execute("SELECT count(*) FROM pin").fetchone()[0] == 0
+
+
+_LATER = "release: later than the file's year"
+
+
+def _file_of_year(tmp_path: Path, date: str | None) -> Path:
+    """The fixture artist and title, 1 s long, dated `date` or undated."""
+    tags = {"artist": "Test Artist", "title": "Test Track"}
+    if date is not None:
+        tags["date"] = date
+    return _write_silent_flac(tmp_path / "year.flac", tags)
+
+
+class TestLaterYearHold:
+    """The Earliest release, Bright Single, is dated 2002."""
+
+    @pytest.mark.parametrize("score", [1.0, 0.8])
+    def test_a_release_later_than_the_files_year_is_held_for_review(
+        self, db: sqlite3.Connection, flac_with_tags: Path, score: float
+    ) -> None:
+        client = _client(
+            search_matches=[
+                _search_match(score=score, recording_id="rec-a"),
+                _search_match(score=score, recording_id="rec-b", duration_s=2.0),
+            ]
+        )
+
+        [diff] = generate_diff(db, [flac_with_tags], client=client, lookup_cfg=CFG)
+
+        assert diff.before["release_year"] == "1996"
+        assert diff.decision == "review"
+
+    def test_the_notes_say_why(
+        self, db: sqlite3.Connection, flac_with_tags: Path
+    ) -> None:
+        [diff] = generate_diff(db, [flac_with_tags], client=_client(), lookup_cfg=CFG)
+
+        assert _LATER in diff.notes.split("; ")
+
+    def test_the_fields_are_still_proposed(
+        self, db: sqlite3.Connection, flac_with_tags: Path
+    ) -> None:
+        [diff] = generate_diff(db, [flac_with_tags], client=_client(), lookup_cfg=CFG)
+
+        assert diff.after["album"] == "Bright Single"
+        assert diff.after["release_year"] == "2002"
+        assert diff.after["release_mbid"] == SINGLE_ID
+
+    def test_a_pinned_release_is_exempt(
+        self, db: sqlite3.Connection, track_id: int, flac_with_tags: Path
+    ) -> None:
+        client = _client()
+        pin_release(db, [track_id], REPRESS_ID, client=client, lookup_cfg=CFG)
+
+        [diff] = generate_diff(db, [flac_with_tags], client=client, lookup_cfg=CFG)
+
+        assert diff.after["release_year"] == "2002"
+        assert diff.decision == "accept"
+        assert _LATER not in diff.notes
+
+    def test_a_group_pinned_release_is_exempt(
+        self,
+        db: sqlite3.Connection,
+        track_id: int,
+        tmp_path: Path,
+        flac_with_tags: Path,
+    ) -> None:
+        client = _client(releases={SINGLE_ID: _SINGLE_TRACKS})
+        second = _other_track(db, tmp_path, "rec-c", "Second")
+        pin_release(db, [track_id, second], SINGLE_ID, client=client, lookup_cfg=CFG)
+
+        [diff] = generate_diff(db, [flac_with_tags], client=client, lookup_cfg=CFG)
+
+        assert diff.after["release_year"] == "2002"
+        assert diff.decision == "accept"
+        assert _LATER not in diff.notes
+
+    @pytest.mark.parametrize(
+        "date",
+        [None, "2002", "2002-12-31", "2005"],
+        ids=["none", "same", "same-later-day", "earlier"],
+    )
+    def test_no_year_or_a_year_not_earlier_is_unaffected(
+        self, db: sqlite3.Connection, tmp_path: Path, date: str | None
+    ) -> None:
+        path = _file_of_year(tmp_path, date)
+
+        [diff] = generate_diff(db, [path], client=_client(), lookup_cfg=CFG)
+
+        assert diff.after["release_year"] == "2002"
+        assert diff.decision == "accept"
+        assert _LATER not in diff.notes

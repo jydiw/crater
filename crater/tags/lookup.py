@@ -800,6 +800,16 @@ def lookup_track(
         sources,
         preserve_if_set=TAGGABLE_FIELDS if kept else tuple(lookup_cfg.preserve_if_set),
     )
+    # The Earliest release cannot postdate a year the file already carries; a
+    # pin is the user's choice, so it is trusted.
+    later = (
+        pinned_id is None
+        and before["release_year"] is not None
+        and merged.after["release_year"] is not None
+        and int(merged.after["release_year"]) > int(before["release_year"])
+    )
+    if later:
+        ctx.notes.append("release: later than the file's year")
     landing_note = _landing_note(album_prefix, file_tags, before, merged.after)
     if landing_note is not None:
         ctx.notes.append(landing_note)
@@ -849,6 +859,8 @@ def lookup_track(
         if identity is not None
         else ("review", "review")
     )
+    if later:
+        decision = "review"
     return TrackDiff(
         track_id=track_id,
         path=path,

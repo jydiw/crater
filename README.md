@@ -236,6 +236,9 @@ the AcoustID score, or the stored score):
 | < 0.75 | `low` | `review` |
 
 An unidentified track gets `confidence` and `decision` both `review`.
+A row that moves a dated file to a Release from a later year gets `review`
+whatever the score, with the note `release: later than the file's year`; a
+Pinned release is exempt.
 
 **Lookup short-circuits:**
 - Tracks where you've already applied a diff that wrote a field
