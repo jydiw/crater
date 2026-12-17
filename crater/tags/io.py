@@ -11,6 +11,7 @@ import mutagen.mp3
 
 from crater.tags.cleanup import is_bandcamp_mark
 from crater.tags.errors import TagIOError
+from crater.tags.mb_filter import no_placeholder
 from crater.tags.models import Removal, TrackTags
 
 # The album tag in the file carries the Catalog number in this shape.
@@ -120,12 +121,14 @@ def _from_tag_values(
             pass
 
     year, month, day = _parse_date(values["date"])
+    # The tag stays in the file: a field that reads None is never written.
+    catno = no_placeholder(values["catalog_number"])
 
     return TrackTags(
         title=values["title"],
         artist=values["artist"],
         remixer=values["remixer"],
-        album=split_album(album_prefix, values["catalog_number"], values["album"]),
+        album=split_album(album_prefix, catno, values["album"]),
         album_artist=values["album_artist"],
         release_year=year,
         release_month=month,
@@ -134,7 +137,7 @@ def _from_tag_values(
         disc_no=_parse_number(values["disc_no"]),
         genre=values["genre"],
         label=values["label"],
-        catalog_number=values["catalog_number"],
+        catalog_number=catno,
         key=values["key"],
         bpm=bpm,
         recording_mbid=values["recording_mbid"],

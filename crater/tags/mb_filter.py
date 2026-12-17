@@ -72,11 +72,15 @@ def _label_info(release: dict) -> list[dict]:
 
 
 def catalog_number(label_info: dict) -> str | None:
-    catno = label_info.get("catalog-number")
-    # MusicBrainz's own placeholder for "this Release has no Catalog number"
-    if not catno or catno == "[none]":
+    return no_placeholder(label_info.get("catalog-number"))
+
+
+def no_placeholder(value: str | None) -> str | None:
+    """`value`, or None when it is MusicBrainz's placeholder for "this Release
+    has no Catalog number" or "no label"; taggers copy these into files too."""
+    if not value or value in ("[none]", "[no label]"):
         return None
-    return catno
+    return value
 
 
 def _has_catalog_number(release: dict) -> bool:
@@ -130,18 +134,18 @@ def digital_issue(candidates: list[dict], chosen: dict | None) -> dict | None:
 
 
 def label_name(label_info: dict) -> str | None:
-    return (label_info.get("label") or {}).get("name") or None
+    return no_placeholder((label_info.get("label") or {}).get("name"))
 
 
 def label_entry(release: dict) -> dict:
     """The first label entry that has both a name and a Catalog number, so the
     label matches the number printed with it; otherwise the first with a name.
-    Empty when no entry has a name."""
-    named = [li for li in _label_info(release) if label_name(li)]
-    for li in named:
-        if catalog_number(li):
+    Empty when no entry has a name. A `[no label]` entry counts as named only
+    for its Catalog number, which it still carries."""
+    for li in _label_info(release):
+        if (li.get("label") or {}).get("name") and catalog_number(li):
             return li
-    return named[0] if named else {}
+    return next((li for li in _label_info(release) if label_name(li)), {})
 
 
 def remixer_credit(payload: dict) -> str | None:

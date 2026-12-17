@@ -953,6 +953,111 @@ class TestFormatChange:
         assert ("album", "Test Album", "NR-1 Test Album") in diff.changed_fields()
 
 
+def _client_for(release: dict) -> StubClient:
+    return StubClient(
+        search_matches=[_search_match(duration_s=None)],
+        recording=_RECORDING | {"releases": [release]},
+    )
+
+
+class TestPlaceholders:
+    """MusicBrainz's `[no label]` and `[none]` are not a label or a number."""
+
+    @_FORMATS
+    def test_a_no_label_release_leaves_the_files_label(
+        self, db: sqlite3.Connection, tmp_path: Path, make: Callable[..., Path]
+    ) -> None:
+        path = _track(tmp_path, make, album="Test Album")
+        write_tags(path, replace(read_tags(path), label="Own Label"))
+        release = _release("rel-one", "Test Album", "1999", label="[no label]")
+
+        [diff] = _lookup(db, path, client=_client_for(release))
+
+        assert diff.after["label"] == "Own Label"
+        assert diff.removals == []
+        _apply_csv(db, [diff], tmp_path)
+        assert read_tags(path).label == "Own Label"
+
+    @_FORMATS
+    def test_a_none_catalog_number_tag_reads_as_no_catalog_number(
+        self, tmp_path: Path, make: Callable[..., Path]
+    ) -> None:
+        path = _track(tmp_path, make, album="[none] Test Album", catno="[none]")
+
+        tags = read_tags(path)
+
+        assert (tags.album, tags.catalog_number) == ("[none] Test Album", None)
+
+    @_FORMATS
+    def test_a_none_catalog_number_tag_builds_no_prefix(
+        self, db: sqlite3.Connection, tmp_path: Path, make: Callable[..., Path]
+    ) -> None:
+        path = _track(tmp_path, make, album="Test Album", catno="[none]")
+        release = _release("rel-one", "Test Album", "1999", label="Nimbus Records")
+
+        [diff] = _lookup(db, path, client=_client_for(release))
+
+        assert diff.after["album"] == "Test Album"
+        assert not any(n.startswith("album:") for n in diff.notes.split("; "))
+        _apply_csv(db, [diff], tmp_path)
+        assert raw_values(path, _album_name(path)) == ["Test Album"]
+
+    @_FORMATS
+    def test_a_none_catalog_number_tag_stays_without_a_real_number(
+        self, db: sqlite3.Connection, tmp_path: Path, make: Callable[..., Path]
+    ) -> None:
+        path = _track(tmp_path, make, album="Test Album", catno="[none]")
+        release = _release("rel-one", "Test Album", "1999", label="Nimbus Records")
+
+        [diff] = _lookup(db, path, client=_client_for(release))
+
+        assert diff.after["catalog_number"] is None
+        assert diff.removals == []
+        applied = _apply_csv(db, [diff], tmp_path)
+        assert raw_values(path, _catno_name(path)) == ["[none]"]
+        assert not any(
+            f == "catalog_number" or str(f).startswith("removed:")
+            for f, *_ in _changes(db, applied.batch_id)
+        )
+
+    @_FORMATS
+    def test_a_real_catalog_number_replaces_none_and_revert_restores_it(
+        self, db: sqlite3.Connection, tmp_path: Path, make: Callable[..., Path]
+    ) -> None:
+        path = _track(tmp_path, make, album="Test Album", catno="[none]")
+
+        [diff] = _lookup(db, path)
+
+        assert diff.after["catalog_number"] == "NR-1"
+        applied = _apply_csv(db, [diff], tmp_path)
+        assert raw_values(path, _catno_name(path)) == ["NR-1"]
+        assert raw_values(path, _album_name(path)) == ["NR-1 Test Album"]
+        reverted = revert_batch(db, applied.batch_id)
+        assert reverted.errors == reverted.skipped_drift == []
+        assert raw_values(path, _catno_name(path)) == ["[none]"]
+        assert raw_values(path, _album_name(path)) == ["Test Album"]
+
+    @_FORMATS
+    def test_values_that_merely_hold_brackets_are_kept(
+        self, db: sqlite3.Connection, tmp_path: Path, make: Callable[..., Path]
+    ) -> None:
+        path = _track(tmp_path, make, album="[R]001 Test Album", catno="[R]001")
+        assert read_tags(path).catalog_number == "[R]001"
+        release = _release(
+            "rel-one", "Test Album", "1999", label="[PIAS] Recordings", catno="[R]001"
+        )
+
+        [diff] = _lookup(db, path, client=_client_for(release))
+
+        assert (diff.after["label"], diff.after["catalog_number"]) == (
+            "[PIAS] Recordings",
+            "[R]001",
+        )
+        _apply_csv(db, [diff], tmp_path)
+        assert raw_values(path, _album_name(path)) == ["[R]001 Test Album"]
+        assert read_tags(path).label == "[PIAS] Recordings"
+
+
 @_FORMATS
 def test_the_cli_honours_the_configured_format(
     db: sqlite3.Connection,

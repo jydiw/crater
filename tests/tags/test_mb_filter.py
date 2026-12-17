@@ -345,6 +345,44 @@ class TestCatalogNumber:
         assert payload_to_tags(_PAYLOAD, None)["catalog_number"] is None
 
 
+class TestPlaceholders:
+    @pytest.mark.parametrize(
+        "label_info,label,catno",
+        [
+            ([{"catalog-number": None, "label": {"name": "[no label]"}}], None, None),
+            (
+                [{"catalog-number": "SELF-1", "label": {"name": "[no label]"}}],
+                None,
+                "SELF-1",
+            ),
+            (
+                [
+                    {"catalog-number": None, "label": {"name": "[no label]"}},
+                    {"catalog-number": None, "label": {"name": "Real"}},
+                ],
+                "Real",
+                None,
+            ),
+        ],
+        ids=["alone", "with-catno", "then-a-real-label"],
+    )
+    def test_no_label_proposes_no_label(
+        self, label_info: list, label: str | None, catno: str | None
+    ) -> None:
+        tags = payload_to_tags(_PAYLOAD, _with_label_info(label_info))
+        assert (tags["label"], tags["catalog_number"]) == (label, catno)
+
+    def test_values_that_merely_hold_brackets_are_kept(self) -> None:
+        label_info = [
+            {"catalog-number": "[R]001", "label": {"name": "[PIAS] Recordings"}}
+        ]
+        tags = payload_to_tags(_PAYLOAD, _with_label_info(label_info))
+        assert (tags["label"], tags["catalog_number"]) == (
+            "[PIAS] Recordings",
+            "[R]001",
+        )
+
+
 class TestRemixer:
     def test_remixers_are_joined_in_mb_order(self) -> None:
         payload = _PAYLOAD | {
