@@ -135,6 +135,13 @@ def _guard_ok(
     return duration_close(ctx.duration_s, duration_s) is not False
 
 
+def _is_error_body(payload: object) -> bool:
+    # Deezer sends errors with HTTP 200; code 800 is its real "no data". No other
+    # Source answers in this shape, so the check is safe for every bucket.
+    error = _nested(payload, "error")
+    return isinstance(error, dict) and error.get("code") != 800
+
+
 def _cached_json(
     cache: SourceCacheRepo,
     fetch: Fetcher,
@@ -148,11 +155,11 @@ def _cached_json(
     """Cache-first GET keyed by the full URL. `bucket` names both the rate-limit
     bucket and the cache's source column, and the Source a failure counts for."""
     payload = cache.get(bucket, url)
-    if payload is not None:
+    if payload is not None and not _is_error_body(payload):
         return payload
     for _ in range(attempts):
         payload = fetch(url, limiter=limiter, bucket=bucket, rps=rps)
-        if payload is not None:
+        if payload is not None and not _is_error_body(payload):
             cache.put(bucket, url, payload)
             return payload
     failed_requests[bucket] += 1

@@ -219,6 +219,89 @@ class TestNotCached:
 
 
 # ---------------------------------------------------------------------------
+# 3b. Deezer's HTTP 200 error body is a failure, except code 800 ("no data")
+# ---------------------------------------------------------------------------
+
+_QUOTA = {"error": {"type": "Exception", "message": "Quota limit exceeded", "code": 4}}
+_NO_DATA = {"error": {"type": "DataException", "message": "no data", "code": 800}}
+
+
+class TestErrorBody:
+    def test_an_error_body_is_a_failure_and_not_cached(
+        self, db: sqlite3.Connection
+    ) -> None:
+        cache = SourceCacheRepo(db)
+        source = DeezerSource(cache, _limiter(), FakeFetch({DEEZER_SEARCH: _QUOTA}))
+
+        assert source.propose(_ctx(), frozenset({"genre"})) == {}
+        assert cache.get("deezer", DEEZER_SEARCH) is None
+        assert _failed() == {"deezer": 1}
+
+    def test_an_error_body_is_noted_on_the_row(
+        self, db: sqlite3.Connection, flac_with_tags: Path
+    ) -> None:
+        cache = SourceCacheRepo(db)
+        fetch = FakeFetch({DEEZER_SEARCH: _QUOTA})
+        [diff] = generate_diff(
+            db,
+            [flac_with_tags],
+            client=pins._client(),
+            lookup_cfg=pins.CFG,
+            enrichers={"deezer": DeezerSource(cache, _limiter(), fetch)},
+        )
+
+        assert "deezer: 1 request(s) failed" in diff.notes.split("; ")
+
+    def test_no_data_is_cached_and_not_a_failure(self, db: sqlite3.Connection) -> None:
+        cache = SourceCacheRepo(db)
+        source = DeezerSource(cache, _limiter(), FakeFetch({DEEZER_SEARCH: _NO_DATA}))
+
+        assert source.propose(_ctx(), frozenset({"genre"})) == {}
+        assert cache.get("deezer", DEEZER_SEARCH) == _NO_DATA
+        assert _failed() == {}
+
+    def test_a_cached_error_body_is_fetched_again_and_replaced(
+        self, db: sqlite3.Connection
+    ) -> None:
+        cache = SourceCacheRepo(db)
+        cache.put("deezer", DEEZER_SEARCH, _QUOTA)
+        good = {"data": [_deezer_hit()]}
+        fetch = FakeFetch({DEEZER_SEARCH: good})
+
+        payload = enrich._cached_json(
+            cache, fetch, DEEZER_SEARCH, limiter=_limiter(), bucket="deezer", rps=1.0
+        )
+
+        assert payload == good
+        assert fetch.urls == [DEEZER_SEARCH]
+        assert cache.get("deezer", DEEZER_SEARCH) == good
+
+    def test_an_error_body_then_a_good_answer_is_retried(
+        self, db: sqlite3.Connection
+    ) -> None:
+        cache = SourceCacheRepo(db)
+        good = {"data": [_deezer_hit()]}
+        answers: list[object] = [_QUOTA, good]
+
+        def fetch(url: str, **_: Any) -> object | None:
+            return answers.pop(0)
+
+        payload = enrich._cached_json(
+            cache,
+            fetch,
+            DEEZER_SEARCH,
+            limiter=_limiter(),
+            bucket="deezer",
+            rps=1.0,
+            attempts=2,
+        )
+
+        assert payload == good
+        assert cache.get("deezer", DEEZER_SEARCH) == good
+        assert _failed() == {}
+
+
+# ---------------------------------------------------------------------------
 # 4. A MusicBrainz genre request that gets a 503 is retried
 # ---------------------------------------------------------------------------
 
