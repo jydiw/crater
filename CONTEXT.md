@@ -7,12 +7,30 @@ A tagging and library tool for one DJ's music collection. This glossary fixes th
 ### What a file is
 
 **Track**:
-One audio file in the library.
+One audio file crater has registered, in the Inbox or the Library.
 _Avoid_: Song, entry
 
 **Recording**:
 One specific piece of audio, recognised by its name and its length together. Two files with the same name but different lengths are different Recordings; a shorter edit is never the same Recording as the full-length one.
 _Avoid_: Version, edit, mix (as a synonym), unique entry
+
+### Entering
+
+**Inbox**:
+The one folder where new files wait until each is kept or deleted.
+_Avoid_: Staging, drop folder, unstaged
+
+**Library**:
+Every Track that is not in the Inbox.
+_Avoid_: Collection, store
+
+**Tagged**:
+A Track whose tags the user has approved in a review, even when the review changed nothing. A Track is Untagged until then.
+_Avoid_: Processed, staged, cleaned
+
+**Keep**:
+To move a Track's file out of the Inbox into the Library. Every Inbox Track ends kept or deleted.
+_Avoid_: File (as a verb), ingest, import, shelve
 
 ### Where tags come from
 
@@ -61,3 +79,13 @@ _Avoid_: Normalisation, as printed
 **Playlist**:
 An ordered set of Tracks built for playing and exported to DJ software.
 _Avoid_: Using "playlist" for a batch of files being tagged together
+
+**Smart playlist**:
+A saved rule that DJ software evaluates to list the Tracks that match it, such as rekordbox's Intelligent Playlist. It has no order of its own and is never a Playlist.
+_Avoid_: Intelligent playlist (outside rekordbox's own menus), dynamic playlist, filter
+
+### Curating
+
+**Delete**:
+To move a Track's file to the Trash and drop the Track from crater. Forgetting a Track only drops it from crater and leaves the file where it is.
+_Avoid_: Remove, cull (as the action), prune
