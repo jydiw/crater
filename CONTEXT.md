@@ -29,7 +29,7 @@ A Track whose tags the user has approved in a review, even when the review chang
 _Avoid_: Processed, staged, cleaned
 
 **Keep**:
-To move a Track's file out of the Inbox into the Library. Every Inbox Track ends kept or deleted.
+To move a Track's file out of the Inbox into the Library, under a name built from its tags. Every Inbox Track ends kept or deleted.
 _Avoid_: File (as a verb), ingest, import, shelve
 
 ### Where tags come from
@@ -74,11 +74,25 @@ _Avoid_: Distributor stamp (for shop text), purchase note
 crater's own spelling rules applied on top of what a Source supplies: the mix descriptor in a title is capitalised ("Armin van Buuren Remix", "Radio Edit"), and artist names stay as credited.
 _Avoid_: Normalisation, as printed
 
+### Browsing
+
+**Facet**:
+One dimension the Library is sliced by, whose values many Tracks share, such as genre, key or energy. A title is not a Facet.
+_Avoid_: Axis, tag axis, trait, My Tag (outside rekordbox's own menus)
+
 ### Playing
 
 **Playlist**:
 An ordered set of Tracks built for playing and exported to DJ software.
 _Avoid_: Using "playlist" for a batch of files being tagged together
+
+**Imported playlist**:
+A playlist that belongs to DJ software and is shown in crater. Editing one makes a new Playlist from it and leaves the original unchanged.
+_Avoid_: Legacy playlist, synced playlist
+
+**Playlist folder**:
+A named group of Playlists and other Playlist folders. It never holds Tracks directly.
+_Avoid_: Crate, group
 
 **Smart playlist**:
 A saved rule that DJ software evaluates to list the Tracks that match it, such as rekordbox's Intelligent Playlist. It has no order of its own and is never a Playlist.
