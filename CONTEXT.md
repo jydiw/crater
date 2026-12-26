@@ -100,6 +100,14 @@ _Avoid_: Intelligent playlist (outside rekordbox's own menus), dynamic playlist,
 
 ### Curating
 
+**Marked**:
+A Track the user has chosen to Delete and has not yet confirmed. Nothing has happened to its file.
+_Avoid_: Flagged, queued, trashed
+
 **Delete**:
-To move a Track's file to the Trash and drop the Track from crater. Forgetting a Track only drops it from crater and leaves the file where it is.
+To move a Track's file to the Trash and drop the Track from crater and from every Playlist it is in, leaving a Deletion record. A Delete can be undone until the Trash is emptied. Forgetting a Track only drops it from crater: the file stays where it is and no Deletion record is kept.
 _Avoid_: Remove, cull (as the action), prune
+
+**Deletion record**:
+What crater keeps about a deleted Track: enough to recognise the same Recording if it is acquired again, and to undo the Delete while its file is still in the Trash.
+_Avoid_: Tombstone, blacklist, soft delete
