@@ -80,6 +80,10 @@ _Avoid_: Normalisation, as printed
 One dimension the Library is sliced by, whose values many Tracks share, such as genre, key or energy. A title is not a Facet.
 _Avoid_: Axis, tag axis, trait, My Tag (outside rekordbox's own menus)
 
+**Genre**:
+A name for a kind of music that a Track carries; a Track can carry several. A Genre can sit under any number of broader Genres, and browsing a Genre shows the Tracks that carry it or any Genre under it.
+_Avoid_: Style, genre family, coarse or fine genre. "Subgenre" only as a relative word: Psy-Trance is a subgenre of Trance.
+
 ### Playing
 
 **Playlist**:
