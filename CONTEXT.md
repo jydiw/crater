@@ -62,6 +62,10 @@ _Avoid_: Cat no, release number
 An external catalogue that supplies tag values, such as MusicBrainz or Deezer.
 _Avoid_: Provider, distributor
 
+**Matched**:
+A Track that a Source has recognised as a Recording. Matched and Tagged are separate facts: a Track whose tags were approved as they were is Tagged and not Matched.
+_Avoid_: Identified, found, looked up, auto-tagged
+
 **Distributor stamp**:
 Unwanted text left in a Track's comment by whoever passed the file along, such as a promo pool, a download blog or a release group: a web address, or a group name such as "GAF".
 _Avoid_: Distributor information, watermark, junk
@@ -91,7 +95,7 @@ An ordered set of Tracks built for playing and exported to DJ software.
 _Avoid_: Using "playlist" for a batch of files being tagged together
 
 **Imported playlist**:
-A playlist that belongs to DJ software and is shown in crater. Editing one makes a new Playlist from it and leaves the original unchanged.
+A playlist that belongs to DJ software and is shown in crater. Copying or editing one makes a new Playlist from it and leaves the original unchanged.
 _Avoid_: Legacy playlist, synced playlist
 
 **Playlist folder**:
@@ -101,6 +105,10 @@ _Avoid_: Crate, group
 **Smart playlist**:
 A saved rule that DJ software evaluates to list the Tracks that match it, such as rekordbox's Intelligent Playlist. It has no order of its own and is never a Playlist.
 _Avoid_: Intelligent playlist (outside rekordbox's own menus), dynamic playlist, filter
+
+**Unplaced**:
+A Library Track that is in no Playlist. A Track in at least one Playlist is Placed. An Imported playlist never makes a Track Placed.
+_Avoid_: Lost, unsorted, loose, orphan
 
 ### Curating
 
