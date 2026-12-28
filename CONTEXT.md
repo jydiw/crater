@@ -88,6 +88,19 @@ _Avoid_: Axis, tag axis, trait, My Tag (outside rekordbox's own menus)
 A name for a kind of music that a Track carries; a Track can carry several. A Genre can sit under any number of broader Genres, and browsing a Genre shows the Tracks that carry it or any Genre under it.
 _Avoid_: Style, genre family, coarse or fine genre. "Subgenre" only as a relative word: Psy-Trance is a subgenre of Trance.
 
+### Keying
+
+**Detector**:
+A program that works out a Track's key from its audio.
+
+**Key estimate**:
+The key a Detector gives for a Track. It stays in crater and is never written to the file.
+_Avoid_: Guess, vote, suggestion
+
+**Confirmed key**:
+A key the user has approved by ear. Only a Confirmed key is written to the file.
+_Avoid_: Ground truth, manual key
+
 ### Playing
 
 **Playlist**:
