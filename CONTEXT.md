@@ -14,6 +14,13 @@ _Avoid_: Song, entry
 One specific piece of audio, recognised by its name and its length together. Two files with the same name but different lengths are different Recordings; a shorter edit is never the same Recording as the full-length one.
 _Avoid_: Version, edit, mix (as a synonym), unique entry
 
+**Content hash**:
+A value worked out from a Track's audio alone. Two Tracks with the same Content hash hold the same audio, whatever their tags or names say.
+_Avoid_: Checksum, file hash, fingerprint (that word is AcoustID's)
+
+**Duplicate**:
+A Track that has the same Content hash as another (an exact Duplicate), or is the same Recording in the same file format as another (a likely Duplicate). The same Recording kept in two formats, such as an MP3 beside a FLAC, is not a Duplicate.
+
 ### Entering
 
 **Inbox**:
