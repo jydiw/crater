@@ -39,6 +39,10 @@ _Avoid_: Processed, staged, cleaned
 To move a Track's file out of the Inbox into the Library, under a name built from its tags. Every Inbox Track ends kept or deleted.
 _Avoid_: File (as a verb), ingest, import, shelve
 
+**Acquired date**:
+The day the owner downloaded a Track's file. It is known to the day, to the quarter only, or not at all.
+_Avoid_: Date added (rekordbox's word for the day it imported a file), creation date, import date
+
 ### Where tags come from
 
 **Release**:
